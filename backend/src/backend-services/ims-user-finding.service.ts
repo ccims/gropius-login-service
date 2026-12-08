@@ -2,7 +2,7 @@ import { Injectable, Logger } from "@nestjs/common";
 import { graphql } from "../model/graphql/generated/index.js";
 import { GraphqlService } from "../model/graphql/graphql.service.js";
 import { StrategyInstance } from "../model/postgres/StrategyInstance.entity.js";
-import { UserLoginData } from "../model/postgres/UserLoginData.entity.js";
+import { LoginState, UserLoginData } from "../model/postgres/UserLoginData.entity.js";
 import { UserLoginDataImsUser } from "../model/postgres/UserLoginDataImsUser.entity.js";
 import { UserLoginDataImsUserService } from "../model/services/user-login-data-ims-user.js";
 import { UserLoginDataService } from "../model/services/user-login-data.service.js";
@@ -117,6 +117,10 @@ export class ImsUserFindingService {
      * Can be used directly on e.g. the ims as node to check the description
      * or on the templated fields of the ims to check those
      *
+     * Values are compared with deep equality, so object valued filter fields work.
+     * Filter values that are `null` or `undefined` are not checked (consistent with the GraphQL filter built in
+     * {@link findImsUserIdsForLoginData}); falsy values like `false`, `0` or `""` are checked.
+     *
      * @param node The node object containing all values of keys to potentially check
      * @param requiredTemplatedValues The values that the node object must match to pass.
      * All fields to check will be deleted from this object
@@ -128,18 +132,13 @@ export class ImsUserFindingService {
     private checkFieldsDirectly(node: object, requiredTemplatedValues: object, fieldsToCheck?: string[]): boolean {
         const fields = fieldsToCheck ? fieldsToCheck : Object.keys(requiredTemplatedValues);
         for (const key of fields) {
-            if (requiredTemplatedValues[key]) {
-                if (!node[key]) {
+            const required = requiredTemplatedValues[key];
+            if (required !== null && required !== undefined) {
+                if (!deepEqual(required, node[key])) {
                     return false;
                 }
-                if (requiredTemplatedValues[key] != node[key]) {
-                    return false;
-                }
-                if (!deepEqual(requiredTemplatedValues[key], node[key])) {
-                    return false;
-                }
-                delete requiredTemplatedValues[key];
             }
+            delete requiredTemplatedValues[key];
         }
         return true;
     }
@@ -147,15 +146,25 @@ export class ImsUserFindingService {
     private async checkIfInstanceMatches(
         strategy: Strategy,
         instance: StrategyInstance,
-        ims: object,
+        ims: { template?: { name: string } | null; [key: string]: any },
         imsTemplatedValues: { [key: string]: any },
     ): Promise<boolean> {
-        const requiredTemplatedValues = await strategy.getImsTemplatedValuesForStrategyInstance(instance);
-        if (requiredTemplatedValues == null) {
+        const configuredTemplatedValues = await strategy.getImsTemplatedValuesForStrategyInstance(instance);
+        if (configuredTemplatedValues == null || typeof configuredTemplatedValues !== "object") {
             this.logger.error(`Syncing strategy instance ${instance.id} did not provide required templated values`);
             return false;
         }
-        if (!this.checkFieldsDirectly(ims, requiredTemplatedValues, ["id", "name", "description"])) {
+        // copy, as the fields are deleted while checking
+        const requiredTemplatedValues = { ...configuredTemplatedValues };
+        if (Object.keys(requiredTemplatedValues).length == 0) {
+            this.logger.warn(`Syncing strategy instance ${instance.id} has an empty IMS filter, ignoring it`);
+            return false;
+        }
+        const templateNames = strategy.getImsTemplateNamesForStrategyInstance(instance);
+        if (templateNames && (!ims.template?.name || !templateNames.includes(ims.template.name))) {
+            return false;
+        }
+        if (!this.checkFieldsDirectly(ims, requiredTemplatedValues, imsTemplatedDirectFields)) {
             return false;
         }
         if (!this.checkFieldsDirectly(imsTemplatedValues, requiredTemplatedValues)) {
@@ -164,10 +173,20 @@ export class ImsUserFindingService {
         return true;
     }
 
-    private async getMatchingInstance(
-        ims: object,
+    /**
+     * Finds all strategy instances (of all strategies that can sync) that match the given IMS.
+     *
+     * Several instances may match one IMS, e.g. an OAuth instance (`github`) and a token instance (`github-token`)
+     * for the same host. Callers have to handle this.
+     *
+     * @param ims The IMS (direct fields and template)
+     * @param imsTemplatedValues The templated field values of the IMS
+     * @returns All matching instances with their strategy
+     */
+    private async getMatchingInstances(
+        ims: { template?: { name: string } | null; [key: string]: any },
         imsTemplatedValues: { [key: string]: any },
-    ): Promise<{ instance: StrategyInstance; strategy: Strategy }> {
+    ): Promise<{ instance: StrategyInstance; strategy: Strategy }[]> {
         const allSyncStrategies = this.strategiesService.getAllStrategies().filter((s) => s.canSync);
 
         const matchingInstances: {
@@ -188,12 +207,7 @@ export class ImsUserFindingService {
             }),
         );
 
-        if (matchingInstances.length != 1) {
-            throw new Error(
-                `Not exactly one (${matchingInstances.length}) instance matched the ims of the given ims user`,
-            );
-        }
-        return matchingInstances[0];
+        return matchingInstances;
     }
 
     /**
@@ -263,10 +277,19 @@ export class ImsUserFindingService {
                     "Make sure, the strategy can sync.",
             );
         }
+        // An empty object would match every login data of the instance (`data @> '{}'`),
+        // e.g. if the IMSUser lacks the id field the strategy matches on.
+        const definedEntries = Object.entries(requiredLoginDataData).filter(
+            ([, value]) => value !== undefined && value !== null,
+        );
+        if (definedEntries.length == 0) {
+            return null;
+        }
+        const requiredData = Object.fromEntries(definedEntries);
 
         const matchingLoginData = await this.loginDataService.findForStrategyWithDataContaining(
             matchingInstance,
-            requiredLoginDataData,
+            requiredData,
         );
 
         if (matchingLoginData.length > 1) {
@@ -279,23 +302,97 @@ export class ImsUserFindingService {
         return matchingLoginData[0];
     }
 
-    async findLoginDataForImsUser(imsUserId: string): Promise<UserLoginData | null> {
+    /**
+     * Finds all login data (over all matching strategy instances) that belong to the given IMSUser.
+     *
+     * @param imsUserId The neo4j id of the IMSUser
+     * @returns The candidates, unordered. Instances for which the lookup failed are skipped (and logged).
+     */
+    async findLoginDataCandidatesForImsUser(
+        imsUserId: string,
+    ): Promise<{ loginData: UserLoginData; instance: StrategyInstance; strategy: Strategy }[]> {
         const imsUserWithDetail = (await this.graphqlService.request(getImsUserDetailsQuery, { imsUserId })).node;
-        if (imsUserWithDetail.__typename != "IMSUser") {
+        if (imsUserWithDetail?.__typename != "IMSUser") {
             throw new Error("id is not a ims user id");
         }
 
         const ims = imsUserWithDetail.ims;
         const imsTemplatedValues = jsonFieldArrayToObject(ims.templatedFields);
-        const matchingInstance = await this.getMatchingInstance(ims, imsTemplatedValues);
+        const matchingInstances = await this.getMatchingInstances(ims, imsTemplatedValues);
+        if (matchingInstances.length == 0) {
+            this.logger.debug(`No strategy instance matched the IMS ${ims.id} of IMSUser ${imsUserId}`);
+        }
 
-        const imsUserTemplatedValues = jsonFieldArrayToObject(imsUserWithDetail["templatedFields"] ?? []);
-        return this.getMatchingLoginData(
-            matchingInstance.instance,
-            matchingInstance.strategy,
-            imsUserTemplatedValues,
-            imsUserWithDetail,
+        const candidates: { loginData: UserLoginData; instance: StrategyInstance; strategy: Strategy }[] = [];
+        for (const { instance, strategy } of matchingInstances) {
+            const imsUserTemplatedValues = jsonFieldArrayToObject(imsUserWithDetail.templatedFields ?? []);
+            try {
+                const loginData = await this.getMatchingLoginData(
+                    instance,
+                    strategy,
+                    imsUserTemplatedValues,
+                    imsUserWithDetail,
+                );
+                if (loginData) {
+                    candidates.push({ loginData, instance, strategy });
+                }
+            } catch (err: any) {
+                this.logger.warn(
+                    `Could not determine login data of IMSUser ${imsUserId} for strategy instance ${instance.id}: ${err?.message ?? err}`,
+                );
+            }
+        }
+        return candidates;
+    }
+
+    /**
+     * Ranks login data candidates for an IMSUser: usable (VALID) login data of sync-active instances
+     * with a user first. BLOCKED login data are excluded.
+     */
+    private async rankCandidates<T extends { loginData: UserLoginData; instance: StrategyInstance }>(
+        candidates: T[],
+    ): Promise<T[]> {
+        const scored = await Promise.all(
+            candidates
+                .filter((candidate) => candidate.loginData.state != LoginState.BLOCKED)
+                .map(async (candidate) => {
+                    const user = await candidate.loginData.user;
+                    const score =
+                        (candidate.loginData.state == LoginState.VALID ? 4 : 0) +
+                        (candidate.instance.isSyncActive ? 2 : 0) +
+                        (user ? 1 : 0);
+                    return { candidate, score };
+                }),
         );
+        return scored.sort((a, b) => b.score - a.score).map((entry) => entry.candidate);
+    }
+
+    /**
+     * Finds the login data an IMSUser should be linked to.
+     *
+     * Considers all strategy instances matching the IMS of the IMSUser (e.g. both `github` and `github-token`).
+     * If several login data match, they must belong to the same user (else nothing is linked);
+     * the best one according to {@link rankCandidates} is chosen.
+     *
+     * @param imsUserId The neo4j id of the IMSUser
+     * @returns The login data or null if none (or no unambiguous one) was found
+     */
+    async findLoginDataForImsUser(imsUserId: string): Promise<UserLoginData | null> {
+        const candidates = await this.rankCandidates(await this.findLoginDataCandidatesForImsUser(imsUserId));
+        if (candidates.length == 0) {
+            return null;
+        }
+        const userIds = new Set(
+            await Promise.all(candidates.map(async (candidate) => (await candidate.loginData.user)?.id ?? null)),
+        );
+        userIds.delete(null);
+        if (userIds.size > 1) {
+            this.logger.warn(
+                `IMSUser ${imsUserId} matched login data of ${userIds.size} different users; not linking it`,
+            );
+            return null;
+        }
+        return candidates[0].loginData;
     }
 
     //todo: make more efficient (optimization by aggregating all imsusers created in one sync run)
@@ -313,7 +410,7 @@ export class ImsUserFindingService {
         }
 
         try {
-            await this.imsUserService.manager.transaction(async (entityManager) => {
+            return await this.imsUserService.manager.transaction(async (entityManager) => {
                 let newImsUser = new UserLoginDataImsUser();
                 newImsUser.neo4jId = imsUserId;
                 newImsUser.loginData = Promise.resolve(loginData);
@@ -326,7 +423,7 @@ export class ImsUserFindingService {
                 return newImsUser;
             });
         } catch (err: any) {
-            this.logger.warn("Error while linking IMSUser to GropiusUser. Rolling back.");
+            this.logger.warn("Error while linking IMSUser to GropiusUser. Rolling back.", err);
             return null;
         }
     }
@@ -349,26 +446,37 @@ export class ImsUserFindingService {
         const strategyInstance = await loginData.strategyInstance;
         const strategy = this.strategiesService.getStrategyByName(strategyInstance.type);
 
-        const requiredImsTemplatedValues = await strategy.getImsTemplatedValuesForStrategyInstance(strategyInstance);
-        if (!requiredImsTemplatedValues) {
+        const configuredImsTemplatedValues = await strategy.getImsTemplatedValuesForStrategyInstance(strategyInstance);
+        if (!configuredImsTemplatedValues || Object.keys(configuredImsTemplatedValues).length == 0) {
             throw new Error("Strategy instance didn't provide ims templated values. Check can sync");
         }
+        // copy, as extractFieldsFromObject modifies the object (which belongs to the instance config)
+        const requiredImsTemplatedValues = { ...configuredImsTemplatedValues };
         const directRequiredIms = this.transformObjectToFilterObject(
             this.extractFieldsFromObject(requiredImsTemplatedValues, imsTemplatedDirectFields),
         );
+        const templateNames = strategy.getImsTemplateNamesForStrategyInstance(strategyInstance);
 
-        const requiredUserTemplatedFields = strategy.getImsUserTemplatedValuesForLoginData(loginData);
-        if (!requiredUserTemplatedFields) {
+        const configuredUserTemplatedFields = await strategy.getImsUserTemplatedValuesForLoginData(loginData);
+        if (!configuredUserTemplatedFields) {
             throw new Error("Strategy didn't provide required IMSUser templated values. Check can sync");
         }
+        const requiredUserTemplatedFields = Object.fromEntries(
+            Object.entries(configuredUserTemplatedFields).filter(([, value]) => value !== undefined && value !== null),
+        );
+        const directUserValues = this.extractFieldsFromObject(requiredUserTemplatedFields, userTemplatedDirectFields);
+        // If the strategy identifies IMSUsers by (stable) templated id fields, only those (and the id) are used.
+        // username/displayName/email can change on the IMS (or are written differently by the sync),
+        // which would otherwise lead to duplicate IMSUsers being created.
         const directRequiredUser = this.transformObjectToFilterObject(
-            this.extractFieldsFromObject(requiredUserTemplatedFields, userTemplatedDirectFields),
+            Object.keys(requiredUserTemplatedFields).length > 0 ? { id: directUserValues["id"] } : directUserValues,
         );
 
         const matchingImsUsers = await this.graphqlService.request(getImsUsersByTemplatedFieldValuesQuery, {
             imsFilterInput: {
                 ...directRequiredIms,
                 templatedFields: objectToJsonFieldArray(requiredImsTemplatedValues),
+                ...(templateNames ? { template: { name: { in: templateNames } } } : {}),
             },
             userFilterInput: {
                 ...directRequiredUser,
@@ -388,7 +496,7 @@ export class ImsUserFindingService {
     async createNewImsUserInBackendForLoginDataAndIms(loginData: UserLoginData, imsId: string): Promise<string> {
         const strategyInstance = await loginData.strategyInstance;
         const strategy = this.strategiesService.getStrategyByName(strategyInstance.type);
-        const templatedFieldValuesForImsUser = strategy.getImsUserTemplatedValuesForLoginData(loginData);
+        const templatedFieldValuesForImsUser = { ...(await strategy.getImsUserTemplatedValuesForLoginData(loginData)) };
         const directValues = this.extractFieldsFromObject(templatedFieldValuesForImsUser, userTemplatedDirectFields);
         const templatedValuesAsArray = objectToJsonFieldArray(templatedFieldValuesForImsUser);
         let findPossibleDisplayName = directValues["displayName"] ?? directValues["username"] ?? directValues["email"];
@@ -482,15 +590,17 @@ export class ImsUserFindingService {
         const { imsUserIds, imsIdsWithoutImsUsers } = await this.findImsUserIdsForLoginData(loginData);
 
         const listOfKnownImsUsers = await this.getKnownImsUsersForIds(imsUserIds);
-        const imsUserWithDifferentLoginData = listOfKnownImsUsers.find(
-            (result) => (result.loginDataId != null || result.imsUser != null) && result.loginDataId != loginData.id,
-        );
-        if (!!imsUserWithDifferentLoginData) {
-            this.generateImsUserWithDifferentLoginDataError(
-                imsUserWithDifferentLoginData.imsUser.neo4jId,
-                loginData.id,
-                imsUserWithDifferentLoginData.loginDataId,
-            );
+        const ownUserId = (await loginData.user)?.id ?? null;
+        for (const known of listOfKnownImsUsers) {
+            if (!known.imsUser || known.loginDataId == loginData.id) {
+                continue;
+            }
+            // Linked to another login data of the same user (e.g. OAuth and PAT for the same account): fine
+            const otherUserId = (await (await known.imsUser.loginData)?.user)?.id ?? null;
+            if (ownUserId != null && otherUserId == ownUserId) {
+                continue;
+            }
+            this.generateImsUserWithDifferentLoginDataError(known.imsUser.neo4jId, loginData.id, known.loginDataId);
         }
 
         const imsUserIdsWithoutEntity = listOfKnownImsUsers.filter((user) => !user.imsUser).map((user) => user.id);

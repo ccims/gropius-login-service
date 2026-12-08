@@ -63,6 +63,9 @@ export const validationSchema = Joi.object({
     GROPIUS_ENDPOINT: Joi.string().uri().required(),
 
     GROPIUS_LOGIN_SYNC_API_SECRET: Joi.string().min(16).required(),
+    GROPIUS_IMS_TOKEN_REFRESH_SKEW_MS: Joi.number()
+        .min(0)
+        .default(5 * 60 * 1000),
     GROPIUS_OAUTH_PUBLIC_KEY: Joi.string().required(),
     GROPIUS_OAUTH_PRIVATE_KEY: Joi.string().required(),
     GROPIUS_LOGIN_SPECIFIC_PUBLIC_KEY: Joi.string().required(),

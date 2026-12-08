@@ -177,7 +177,7 @@ export class JiraStrategyService extends StrategyUsingPassport {
                 }
             } else {
                 this.loggerJira.log("Found valid token");
-                return { token: firstLogin?.data["accessToken"] ?? null, cloudIds };
+                return { token: firstLogin?.data["accessToken"] ?? null, cloudIds, type: "OAUTH" };
             }
         }
         this.loggerJira.log("Token list exhausted, falling back");

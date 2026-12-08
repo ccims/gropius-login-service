@@ -1,0 +1,202 @@
+import { HttpException, HttpStatus, Logger } from "@nestjs/common";
+import type { Schema } from "jtd";
+import { StrategyInstance } from "../../model/postgres/StrategyInstance.entity.js";
+import { UserLoginData } from "../../model/postgres/UserLoginData.entity.js";
+import { StrategiesService } from "../../model/services/strategies.service.js";
+import { StrategyInstanceService } from "../../model/services/strategy-instance.service.js";
+import { UserLoginDataService } from "../../model/services/user-login-data.service.js";
+import { Context } from "../../util/Context.js";
+import { type PerformAuthResult, Strategy, type StrategyUpdateAction, type StrategyVariable } from "../Strategy.js";
+import {
+    checkAndExtendForgeConfig,
+    fetchForgeUser,
+    type ForgeDescriptor,
+    forgeImsFilterSchema,
+    resolveForgeUrls,
+    toForgeId,
+} from "./forge-config.js";
+
+/**
+ * Generic personal access token (PAT) strategy for git forges (GitLab, Gitea/Forgejo), modelled on `github-token`.
+ * Only usable to add a sync token to an existing account (no login/registration).
+ *
+ * The token is validated by requesting `<api>/user`, which also yields the user id stored in the login data.
+ */
+export abstract class ForgeTokenStrategy extends Strategy {
+    private readonly forgeLogger: Logger;
+
+    protected constructor(
+        protected readonly descriptor: ForgeDescriptor,
+        typeName: string,
+        strategiesService: StrategiesService,
+        strategyInstanceService: StrategyInstanceService,
+        protected readonly loginDataService: UserLoginDataService,
+    ) {
+        super(typeName, strategyInstanceService, strategiesService, false, true, false, false, false);
+        this.forgeLogger = new Logger(`${typeName}-strategy`);
+    }
+
+    override get instanceConfigSchema(): Record<string, Schema> {
+        return {
+            imsTemplatedFieldsFilter: forgeImsFilterSchema(this.descriptor),
+            baseUrl: { type: "string", nullable: true },
+            apiUrl: { type: "string", nullable: true },
+        };
+    }
+
+    override get acceptsVariables(): StrategyVariable[] {
+        return [
+            {
+                name: "token",
+                displayName: "Personal access token",
+                type: "password",
+            },
+        ];
+    }
+
+    override get updateActions(): StrategyUpdateAction[] {
+        return [
+            {
+                name: "update-token",
+                displayName: "Update personal access token",
+                variables: [
+                    {
+                        name: "token",
+                        displayName: "Personal access token",
+                        type: "password",
+                    },
+                ],
+            },
+        ];
+    }
+
+    /**
+     * Checks the given instance config.
+     *
+     * - baseUrl: web base URL of the instance (GitLab default "https://gitlab.com"; required for Gitea
+     *     unless `<type>-url` is given in imsTemplatedFieldsFilter)
+     * - apiUrl: API base URL used to validate tokens. Optional, default `${baseUrl}/api/v4` resp. `${baseUrl}/api/v1`
+     * - imsTemplatedFieldsFilter: Optional, default `{"<type>-url": baseUrl}`
+     *
+     * @param instanceConfig The instance config to check
+     * @returns The extended instance config
+     */
+    protected override checkAndExtendInstanceConfig(instanceConfig: object): object {
+        try {
+            checkAndExtendForgeConfig(this.descriptor, instanceConfig);
+        } catch (err: any) {
+            throw new Error(`Instance config for ${this.typeName} instance invalid: ${err.message}`);
+        }
+        return super.checkAndExtendInstanceConfig(instanceConfig);
+    }
+
+    override async getSyncDataForLoginData(
+        loginData: UserLoginData,
+    ): Promise<{ token: string | null; [key: string]: any }> {
+        return { token: loginData.data["token"] ?? null, type: "PAT" };
+    }
+
+    override getImsUserTemplatedValuesForLoginData(loginData: UserLoginData): object {
+        return {
+            [this.descriptor.idField]: loginData.data[this.descriptor.idField],
+            username: loginData.data["username"],
+            displayName: loginData.data["displayName"],
+            email: loginData.data["email"],
+        };
+    }
+
+    override getLoginDataDataForImsUserTemplatedFields(imsUser: object): object {
+        return {
+            [this.descriptor.idField]: toForgeId(imsUser[this.descriptor.idField]),
+        };
+    }
+
+    override async getLoginDataDescription(loginData: UserLoginData): Promise<string> {
+        return loginData.data?.username;
+    }
+
+    override getCensoredInstanceConfig(instance: StrategyInstance): object {
+        return {
+            imsTemplatedFieldsFilter: instance.instanceConfig["imsTemplatedFieldsFilter"],
+            imsTemplateNames: instance.instanceConfig["imsTemplateNames"] ?? null,
+            baseUrl: instance.instanceConfig["baseUrl"] ?? null,
+            apiUrl: instance.instanceConfig["apiUrl"] ?? null,
+        };
+    }
+
+    /**
+     * Validates the token and returns the login data for it
+     *
+     * @param token The personal access token
+     * @param strategyInstance The strategy instance (defines the URL of the instance)
+     * @returns The login data data, or null if the token is invalid
+     */
+    private async getUserData(token: string, strategyInstance: StrategyInstance): Promise<Record<string, any> | null> {
+        if (typeof token !== "string" || token.trim().length == 0) {
+            return null;
+        }
+        const trimmedToken = token.trim();
+        const { apiUrl } = resolveForgeUrls(this.descriptor, strategyInstance.instanceConfig);
+        let user;
+        try {
+            user = await fetchForgeUser(
+                this.descriptor,
+                `${apiUrl}/user`,
+                this.descriptor.patAuthorizationHeader(trimmedToken),
+            );
+        } catch (err: any) {
+            this.forgeLogger.warn(`Could not validate token at ${apiUrl}/user: ${err?.message ?? err}`);
+            return null;
+        }
+        if (!user) {
+            return null;
+        }
+        return {
+            [this.descriptor.idField]: user.id,
+            username: user.username,
+            displayName: user.displayName,
+            email: user.email,
+            token: trimmedToken,
+        };
+    }
+
+    override async performAuth(
+        strategyInstance: StrategyInstance,
+        context: Context | undefined,
+        req: any,
+        res: any,
+    ): Promise<PerformAuthResult> {
+        const token = req.query["token"];
+
+        const userLoginData = await this.getUserData(token, strategyInstance);
+        if (userLoginData == null) {
+            return { result: null, returnedState: {}, info: { message: "Token invalid" } };
+        }
+
+        return {
+            result: {
+                dataActiveLogin: {},
+                dataUserLoginData: userLoginData,
+                mayRegister: true,
+            },
+            returnedState: {},
+            info: {},
+        };
+    }
+
+    override async handleAction(loginData: UserLoginData, name: string, data: Record<string, any>): Promise<void> {
+        if (name === "update-token") {
+            const userLoginData = await this.getUserData(data["token"], await loginData.strategyInstance);
+            if (userLoginData == null) {
+                throw new HttpException("Token invalid", HttpStatus.BAD_REQUEST);
+            }
+            if (loginData.data[this.descriptor.idField] !== userLoginData[this.descriptor.idField]) {
+                throw new HttpException("Token does not match the user", HttpStatus.BAD_REQUEST);
+            }
+            loginData.data["token"] = userLoginData.token;
+            await this.loginDataService.save(loginData);
+        } else {
+            throw new HttpException("Unknown action", HttpStatus.BAD_REQUEST);
+        }
+    }
+}

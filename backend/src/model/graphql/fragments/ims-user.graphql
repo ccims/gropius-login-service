@@ -19,5 +19,10 @@ fragment ImsUserWithDetail on IMSUser {
             name
             value
         }
+        template {
+            __typename
+            id
+            name
+        }
     }
 }

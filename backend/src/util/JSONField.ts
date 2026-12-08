@@ -14,10 +14,14 @@ export function objectToJsonFieldArray(data: object): JSONField[] {
     return array;
 }
 
+/**
+ * Converts a list of templated fields to an object.
+ * Fields with value `null`/`undefined` are omitted; other falsy values (`false`, `0`, `""`) are kept.
+ */
 export function jsonFieldArrayToObject(array: JSONField[]): object {
     const data = {};
     for (const field of array) {
-        if (field.value) {
+        if (field.value !== null && field.value !== undefined) {
             data[field.name] = field.value;
         }
     }

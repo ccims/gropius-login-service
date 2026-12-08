@@ -9,6 +9,7 @@ import { GetImsTokenResult } from "./dto/get-ims-token.dto.js";
 import { ApiBadRequestResponse, ApiBearerAuth, ApiOkResponse, ApiOperation, ApiParam, ApiTags } from "@nestjs/swagger";
 import { OpenApiTag } from "../util/openapi-tag.js";
 import { LinkImsUsersInputDto } from "./dto/link-ims-users-input.dto.js";
+import { LoginState, UserLoginData } from "../model/postgres/UserLoginData.entity.js";
 
 @Controller()
 @UseGuards(CheckSyncSecretGuard)
@@ -48,13 +49,90 @@ export class SyncImsUserController {
             };
         }
         const loginData = await imsUser.loginData;
-        const strategyInstance = await loginData.strategyInstance;
-        const strategy = this.strategyService.getStrategyByName(strategyInstance.type);
+        const primary = await this.getSyncDataIfAllowed(loginData);
+        if (primary.data?.token) {
+            return { ...primary.data, isImsUserKnown: true, message: null };
+        }
+
+        // The linked login data cannot provide a token (e.g. blocked, sync disabled for its strategy instance,
+        // or no sync token). Other login data of the same user for the same IMS account may
+        // (e.g. a PAT next to an OAuth login).
+        const fallback = await this.getSyncDataFromOtherLoginData(imsUserId, loginData);
+        if (fallback?.token) {
+            return { ...fallback, isImsUserKnown: true, message: null };
+        }
         return {
-            ...(await strategy.getSyncDataForLoginData(loginData)),
+            ...(primary.data ?? {}),
+            token: null,
             isImsUserKnown: true,
-            message: null,
+            message: primary.reason ?? "No sync token available for this ims user",
         };
+    }
+
+    /**
+     * Gets the sync data (token) of a login data, if the login data and its strategy instance allow it:
+     * the login data must be VALID (not blocked / not waiting for registration),
+     * and the strategy instance must have sync enabled.
+     *
+     * @param loginData The login data to get the token for
+     * @returns The sync data, or the reason why there is none
+     */
+    private async getSyncDataIfAllowed(
+        loginData: UserLoginData,
+    ): Promise<{ data?: { token: string | null; [key: string]: any }; reason?: string }> {
+        if (loginData.state != LoginState.VALID) {
+            return { reason: `Login data of the ims user is not valid (state ${loginData.state})` };
+        }
+        const strategyInstance = await loginData.strategyInstance;
+        if (!strategyInstance.isSyncActive) {
+            return { reason: "Sync is not active for the strategy instance of the ims user" };
+        }
+        const strategy = this.strategyService.getStrategyByName(strategyInstance.type);
+        if (!strategy?.canSync) {
+            return { reason: "The strategy of the ims user cannot sync" };
+        }
+        try {
+            const data = await strategy.getSyncDataForLoginData(loginData);
+            return { data, reason: data?.token ? undefined : "No sync token available for this ims user" };
+        } catch (err: any) {
+            this.logger.warn(`Error while getting the sync token of login data ${loginData.id}`, err);
+            return { reason: "Error while getting the sync token" };
+        }
+    }
+
+    /**
+     * Searches login data of the same user that match the IMSUser (over all matching strategy instances)
+     * and returns the first usable sync token.
+     *
+     * @param imsUserId The neo4j id of the IMSUser
+     * @param linkedLoginData The login data the IMSUser is linked to (already tried)
+     * @returns The sync data or null
+     */
+    private async getSyncDataFromOtherLoginData(
+        imsUserId: string,
+        linkedLoginData: UserLoginData,
+    ): Promise<{ token: string | null; [key: string]: any } | null> {
+        const userId = (await linkedLoginData.user)?.id;
+        if (!userId) {
+            return null;
+        }
+        let candidates: { loginData: UserLoginData }[];
+        try {
+            candidates = await this.imsUserFindingService.findLoginDataCandidatesForImsUser(imsUserId);
+        } catch (err: any) {
+            this.logger.warn(`Could not search alternative login data for ims user ${imsUserId}`, err);
+            return null;
+        }
+        for (const { loginData } of candidates) {
+            if (loginData.id == linkedLoginData.id || (await loginData.user)?.id != userId) {
+                continue;
+            }
+            const result = await this.getSyncDataIfAllowed(loginData);
+            if (result.data?.token) {
+                return result.data;
+            }
+        }
+        return null;
     }
 
     //todo: make endpoint accept list of ims users to be linked all at once in order to optimize finding
@@ -64,7 +142,13 @@ export class SyncImsUserController {
     async linkIMSUser(@Body() input: LinkImsUsersInputDto): Promise<DefaultReturn> {
         LinkImsUsersInputDto.check(input);
         for (const imsUserId of input.imsUserIds) {
-            await this.imsUserFindingService.createAndLinkSingleImsUser(imsUserId);
+            // One IMSUser that cannot be linked (e.g. ambiguous matches, backend errors) must not make the
+            // request fail for all others; the sync does not handle errors of this endpoint.
+            try {
+                await this.imsUserFindingService.createAndLinkSingleImsUser(imsUserId);
+            } catch (err: any) {
+                this.logger.warn(`Could not link ims user ${imsUserId}: ${err?.message ?? err}`);
+            }
         }
         return new DefaultReturn("linkIMSUser");
     }

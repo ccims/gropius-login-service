@@ -11,6 +11,11 @@ import { GithubTokenStrategyService } from "./github-token/github-token.service.
 import { JiraTokenCloudStrategyService } from "./jira-token-cloud/jira-token-cloud.service.js";
 import { JiraTokenDatacenterStrategyService } from "./jira-token-datacenter/jira-token-datacenter.service.js";
 import { PasskeyStrategyService } from "./passkey/passkey.service.js";
+import { GitlabStrategyService } from "./gitlab/gitlab.service.js";
+import { GiteaStrategyService } from "./gitea/gitea.service.js";
+import { GitlabTokenStrategyService } from "./gitlab-token/gitlab-token.service.js";
+import { GiteaTokenStrategyService } from "./gitea-token/gitea-token.service.js";
+import { OAuthSyncTokenService } from "./oauth-sync-token.service.js";
 
 @Module({
     imports: [
@@ -43,6 +48,11 @@ import { PasskeyStrategyService } from "./passkey/passkey.service.js";
         GithubTokenStrategyService,
         JiraTokenCloudStrategyService,
         JiraTokenDatacenterStrategyService,
+        GitlabStrategyService,
+        GiteaStrategyService,
+        GitlabTokenStrategyService,
+        GiteaTokenStrategyService,
+        OAuthSyncTokenService,
         { provide: "StateJwtService", useExisting: JwtService },
         StrategiesService,
     ],

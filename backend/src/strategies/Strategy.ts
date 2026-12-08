@@ -88,14 +88,41 @@ export abstract class Strategy {
                         "on the instance config that sets the expected templated values on the ims",
                 );
             }
-            if (typeof imsTemplatedFieldsFilter !== "object") {
+            if (typeof imsTemplatedFieldsFilter !== "object" || Array.isArray(imsTemplatedFieldsFilter)) {
                 throw new Error(
                     "`imsTemplatedFieldsFilter`must be a object/json on the fields " +
                         "and values that are expected on the ims",
                 );
             }
+            const imsTemplateNames = instanceConfig["imsTemplateNames"];
+            if (imsTemplateNames !== undefined && imsTemplateNames !== null) {
+                if (
+                    !Array.isArray(imsTemplateNames) ||
+                    imsTemplateNames.some((name) => typeof name !== "string" || name.trim().length == 0)
+                ) {
+                    throw new Error("`imsTemplateNames` must be null or a list of non-empty IMS template names");
+                }
+            }
         }
         return instanceConfig;
+    }
+
+    /**
+     * JTD schema of the config entries common to all strategies that can sync.
+     * Merged into {@link instanceConfigSchema} in {@link toJSON}.
+     */
+    protected get syncInstanceConfigSchema(): Record<string, Schema> {
+        return {
+            imsTemplateNames: {
+                elements: { type: "string" },
+                nullable: true,
+                metadata: {
+                    description:
+                        "Optional: names of the IMS templates an IMS must use to be matched by this instance " +
+                        "(in addition to imsTemplatedFieldsFilter). Null/empty: any template.",
+                },
+            },
+        };
     }
 
     private updateCapabilityFlags(parentValue: boolean, useDefault: boolean, inputValue?: boolean | null): boolean {
@@ -204,6 +231,27 @@ export abstract class Strategy {
     getImsTemplatedValuesForStrategyInstance(instance: StrategyInstance): object | null | Promise<object | null> {
         if (this.canSync) {
             return instance.instanceConfig["imsTemplatedFieldsFilter"];
+        }
+        return null;
+    }
+
+    /**
+     * Returns the names of the IMS templates that an IMS must use in order to be matched by the given instance.
+     * Configured via the optional `imsTemplateNames` entry of the instance config.
+     *
+     * This is a second safety net besides {@link getImsTemplatedValuesForStrategyInstance},
+     * which prevents an instance from matching IMSs of a different IMS type.
+     *
+     * @param instance The strategy instance
+     * @returns The list of allowed template names, or null if any template is allowed
+     */
+    getImsTemplateNamesForStrategyInstance(instance: StrategyInstance): string[] | null {
+        if (!this.canSync) {
+            return null;
+        }
+        const names = instance.instanceConfig?.["imsTemplateNames"];
+        if (Array.isArray(names) && names.length > 0) {
+            return names.filter((name) => typeof name === "string");
         }
         return null;
     }
@@ -328,7 +376,9 @@ export abstract class Strategy {
             needsPasskeyFlow: this.needsPasskeyFlow,
             allowsImplicitSignup: this.allowsImplicitSignup,
             acceptsVariables: this.acceptsVariables,
-            instanceConfigSchema: this.instanceConfigSchema,
+            instanceConfigSchema: this.canSync
+                ? { ...this.instanceConfigSchema, ...this.syncInstanceConfigSchema }
+                : this.instanceConfigSchema,
             updateActions: this.updateActions,
         };
     }

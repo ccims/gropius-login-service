@@ -25,7 +25,7 @@ type Documents = {
     "\n    query getImsUsersByTemplatedFieldValues($imsFilterInput: IMSFilterInput!, $userFilterInput: IMSUserFilterInput!) {\n        imss(filter: $imsFilterInput) {\n            __typename\n            nodes {\n                __typename\n                id\n                users(filter: $userFilterInput) {\n                    __typename\n                    nodes {\n                        __typename\n                        id\n                    }\n                }\n            }\n        }\n    }\n": typeof types.GetImsUsersByTemplatedFieldValuesDocument;
     "\n    mutation createNewImsUserInIms($input: CreateIMSUserInput!) {\n        createIMSUser(input: $input) {\n            __typename\n            imsUser {\n                __typename\n                id\n            }\n        }\n    }\n": typeof types.CreateNewImsUserInImsDocument;
     "\n    query getBasicImsUserData($imsUserId: ID!) {\n        node(id: $imsUserId) {\n            __typename\n            id\n        }\n    }\n": typeof types.GetBasicImsUserDataDocument;
-    "fragment ImsUserWithDetail on IMSUser {\n  __typename\n  id\n  username\n  displayName\n  email\n  templatedFields {\n    __typename\n    name\n    value\n  }\n  ims {\n    __typename\n    id\n    name\n    description\n    templatedFields {\n      __typename\n      name\n      value\n    }\n  }\n}": typeof types.ImsUserWithDetailFragmentDoc;
+    "fragment ImsUserWithDetail on IMSUser {\n  __typename\n  id\n  username\n  displayName\n  email\n  templatedFields {\n    __typename\n    name\n    value\n  }\n  ims {\n    __typename\n    id\n    name\n    description\n    templatedFields {\n      __typename\n      name\n      value\n    }\n    template {\n      __typename\n      id\n      name\n    }\n  }\n}": typeof types.ImsUserWithDetailFragmentDoc;
     "fragment BaseLegalInformationInfo on LegalInformation {\n  id\n  label\n  priority\n}\n\nfragment DefaultLegalInformationInfo on LegalInformation {\n  ...BaseLegalInformationInfo\n  text\n}": typeof types.BaseLegalInformationInfoFragmentDoc;
     "fragment UserData on GropiusUser {\n  __typename\n  id\n  username\n  displayName\n  email\n}": typeof types.UserDataFragmentDoc;
 };
@@ -51,7 +51,7 @@ const documents: Documents = {
         types.CreateNewImsUserInImsDocument,
     "\n    query getBasicImsUserData($imsUserId: ID!) {\n        node(id: $imsUserId) {\n            __typename\n            id\n        }\n    }\n":
         types.GetBasicImsUserDataDocument,
-    "fragment ImsUserWithDetail on IMSUser {\n  __typename\n  id\n  username\n  displayName\n  email\n  templatedFields {\n    __typename\n    name\n    value\n  }\n  ims {\n    __typename\n    id\n    name\n    description\n    templatedFields {\n      __typename\n      name\n      value\n    }\n  }\n}":
+    "fragment ImsUserWithDetail on IMSUser {\n  __typename\n  id\n  username\n  displayName\n  email\n  templatedFields {\n    __typename\n    name\n    value\n  }\n  ims {\n    __typename\n    id\n    name\n    description\n    templatedFields {\n      __typename\n      name\n      value\n    }\n    template {\n      __typename\n      id\n      name\n    }\n  }\n}":
         types.ImsUserWithDetailFragmentDoc,
     "fragment BaseLegalInformationInfo on LegalInformation {\n  id\n  label\n  priority\n}\n\nfragment DefaultLegalInformationInfo on LegalInformation {\n  ...BaseLegalInformationInfo\n  text\n}":
         types.BaseLegalInformationInfoFragmentDoc,
@@ -143,8 +143,8 @@ export function graphql(
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
 export function graphql(
-    source: "fragment ImsUserWithDetail on IMSUser {\n  __typename\n  id\n  username\n  displayName\n  email\n  templatedFields {\n    __typename\n    name\n    value\n  }\n  ims {\n    __typename\n    id\n    name\n    description\n    templatedFields {\n      __typename\n      name\n      value\n    }\n  }\n}",
-): (typeof documents)["fragment ImsUserWithDetail on IMSUser {\n  __typename\n  id\n  username\n  displayName\n  email\n  templatedFields {\n    __typename\n    name\n    value\n  }\n  ims {\n    __typename\n    id\n    name\n    description\n    templatedFields {\n      __typename\n      name\n      value\n    }\n  }\n}"];
+    source: "fragment ImsUserWithDetail on IMSUser {\n  __typename\n  id\n  username\n  displayName\n  email\n  templatedFields {\n    __typename\n    name\n    value\n  }\n  ims {\n    __typename\n    id\n    name\n    description\n    templatedFields {\n      __typename\n      name\n      value\n    }\n    template {\n      __typename\n      id\n      name\n    }\n  }\n}",
+): (typeof documents)["fragment ImsUserWithDetail on IMSUser {\n  __typename\n  id\n  username\n  displayName\n  email\n  templatedFields {\n    __typename\n    name\n    value\n  }\n  ims {\n    __typename\n    id\n    name\n    description\n    templatedFields {\n      __typename\n      name\n      value\n    }\n    template {\n      __typename\n      id\n      name\n    }\n  }\n}"];
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */

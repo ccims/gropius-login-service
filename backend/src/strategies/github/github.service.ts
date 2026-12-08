@@ -9,10 +9,21 @@ import { FlowType, type AuthResult } from "../AuthResult.js";
 import { StrategyUsingPassport } from "../StrategyUsingPassport.js";
 import { JwtService } from "@nestjs/jwt";
 import { UserLoginData } from "../../model/postgres/UserLoginData.entity.js";
-import { ActiveLoginService } from "../../model/services/active-login.service.js";
 import { checkType } from "../../util/checkType.js";
 import type { Schema } from "jtd";
 import { Context } from "../../util/Context.js";
+import { OAuthSyncTokenService, oauthActiveLoginDataFromTokenResponse } from "../oauth-sync-token.service.js";
+import { checkAndExtendGithubConfig, githubImsFilterSchema, resolveGithubUrls, toGithubId } from "./github-config.js";
+import { checkScopes } from "../oauth-scopes.js";
+
+/**
+ * Default scopes for logins. `user:email` only returns an email if the user has a public verified email
+ */
+const DEFAULT_LOGIN_SCOPES = ["user:email"];
+/**
+ * Default scopes when registering for sync (classic OAuth apps). GitHub Apps ignore scopes.
+ */
+const DEFAULT_SYNC_SCOPES = ["user:email", "repo"];
 
 @Injectable()
 export class GithubStrategyService extends StrategyUsingPassport {
@@ -23,105 +34,118 @@ export class GithubStrategyService extends StrategyUsingPassport {
         strategyInstanceService: StrategyInstanceService,
         private readonly loginDataService: UserLoginDataService,
         stateJwtService: JwtService,
-        private readonly activeLoginService: ActiveLoginService,
+        private readonly oauthSyncTokenService: OAuthSyncTokenService,
     ) {
         super("github", strategyInstanceService, strategiesService, stateJwtService, true, true, true, true, false);
     }
 
     override get instanceConfigSchema(): Record<string, Schema> {
         return {
-            imsTemplatedFieldsFilter: {
-                properties: {
-                    "graphql-url": { type: "string" },
-                },
-                nullable: true,
-            },
+            imsTemplatedFieldsFilter: githubImsFilterSchema,
+            baseUrl: { type: "string", nullable: true },
+            apiUrl: { type: "string", nullable: true },
             authorizationUrl: { type: "string", nullable: true },
             tokenUrl: { type: "string", nullable: true },
             userProfileUrl: { type: "string", nullable: true },
+            userEmailUrl: { type: "string", nullable: true },
             clientId: { type: "string", nullable: true },
             clientSecret: { type: "string", nullable: true },
+            loginScopes: { elements: { type: "string" }, nullable: true },
+            syncScopes: { elements: { type: "string" }, nullable: true },
         };
     }
 
     /**
-     * Chechs the given config is valid for a github (or github enterprise)
+     * Chechs the given config is valid for a github (or github enterprise server)
      *
-     * Needed parameters
-     * - imsTemplatedFieldsFilter containing:
-     *     - graphql-url: The URL of the github graphql endpoint.
-     *         If imsTemplatedFieldsFilter not given, defaults to "https://api.github.com/graphql"
-     * - authorizationUrl: Oauth authorization URL. Optional, default: "https://github.com/login/oauth/authorize"
-     * - tokenUrl: Oauth token url. Optional, default: "https://github.com/login/oauth/access_token"
-     * - userProfileUrl: API URL to request user profile info from. Needs to be specified for GitHib Enterprise instances. Optional
-     * - clientId: Id of GitHub oauth app. Optional, default: GROPIUS_OAUTH_CLIENT_ID config variable
-     * - clientSecret: secret of GitHub oaut app. Optional, default: GROPIUS_OAUTH_CLIENT_SECRET config value
-     * - callbackUrl: Oauth callback url. Should be [URL]/authenticate/:id/callback. Optional, default empty
+     * Parameters (all optional)
+     * - baseUrl: Web base URL of the GitHub instance. Default: "https://github.com".
+     *     For GitHub Enterprise Server e.g. "https://ghes.example.org"
+     * - apiUrl: REST API base URL. Default: "https://api.github.com" for github.com, `${baseUrl}/api/v3` otherwise
+     * - imsTemplatedFieldsFilter: Fields an IMS must have to belong to this instance.
+     *     Default: `{"github-url": baseUrl}`. Must contain `github-url` or the legacy `graphql-url`.
+     * - authorizationUrl: Oauth authorization URL. Default: `${baseUrl}/login/oauth/authorize`
+     * - tokenUrl: Oauth token url. Default: `${baseUrl}/login/oauth/access_token`
+     * - userProfileUrl: URL to request the user profile from. Default: `${apiUrl}/user`
+     * - userEmailUrl: URL to request the user emails from. Default: `${apiUrl}/user/emails`
+     * - clientId: Id of GitHub oauth app. Default: GROPIUS_OAUTH_CLIENT_ID config variable
+     * - clientSecret: secret of GitHub oaut app. Default: GROPIUS_OAUTH_CLIENT_SECRET config value
+     * - loginScopes: Scopes requested for login/registration. Default: ["user:email"]
+     * - syncScopes: Scopes requested when registering for sync. Default: ["user:email", "repo"]
+     *
+     * The URLs that are not given are derived at runtime (not stored), so changing `baseUrl` later works.
      *
      * @param instanceConfig The instance config for a github strategy instance to check
-     * @returns The extended config (with default parameters for the global github) if check successful
+     * @returns The extended config if check successful
      */
     protected override checkAndExtendInstanceConfig(instanceConfig: object): object {
-        const resultingConfig = instanceConfig;
-
-        if (resultingConfig["imsTemplatedFieldsFilter"]) {
-            const githubUrl = resultingConfig["imsTemplatedFieldsFilter"]["graphql-url"];
-            if (!githubUrl) {
-                throw new Error("At least GitHub URL must be given in imsTemplatedFieldsFilter");
-            }
-        } else {
-            resultingConfig["imsTemplatedFieldsFilter"] = {
-                "graphql-url": "https://api.github.com/graphql",
-            };
-        }
-
         try {
-            resultingConfig["authorizationUrl"] = checkType(
-                instanceConfig,
-                "authorizationUrl",
-                "string",
-                true,
-                "https://github.com/login/oauth/authorize",
-            );
-            resultingConfig["tokenUrl"] = checkType(
-                instanceConfig,
-                "tokenUrl",
-                "string",
-                true,
-                "https://github.com/login/oauth/access_token",
-            );
-            resultingConfig["userProfileUrl"] = checkType(instanceConfig, "userProfileUrl", "string", true);
-            resultingConfig["clientId"] = checkType(
+            checkAndExtendGithubConfig(instanceConfig);
+            for (const key of ["authorizationUrl", "tokenUrl", "userProfileUrl", "userEmailUrl"]) {
+                const value = checkType(instanceConfig, key, "string", true);
+                if (value) {
+                    new URL(value);
+                }
+                instanceConfig[key] = value ?? null;
+            }
+            instanceConfig["clientId"] = checkType(
                 instanceConfig,
                 "clientId",
                 "string",
                 true,
                 process.env.GROPIUS_OAUTH_CLIENT_ID,
             );
-            resultingConfig["clientSecret"] = checkType(
+            instanceConfig["clientSecret"] = checkType(
                 instanceConfig,
                 "clientSecret",
                 "string",
                 true,
                 process.env.GROPIUS_OAUTH_CLIENT_SECRET,
             );
+            instanceConfig["loginScopes"] = checkScopes(instanceConfig, "loginScopes");
+            instanceConfig["syncScopes"] = checkScopes(instanceConfig, "syncScopes");
         } catch (err: any) {
             throw new Error("Instance config for github instance invalid: " + err.message);
         }
 
-        new URL(instanceConfig["authorizationUrl"]);
-        new URL(instanceConfig["tokenUrl"]);
-
         return super.checkAndExtendInstanceConfig(instanceConfig);
     }
 
+    /**
+     * Resolves all URLs of the instance, including defaults derived from `baseUrl`/`apiUrl`.
+     * Explicitly configured values (including the ones stored by older versions) take precedence.
+     *
+     * @param strategyInstance The strategy instance
+     * @returns The resolved URLs
+     */
+    private resolveUrls(strategyInstance: StrategyInstance) {
+        const config = strategyInstance.instanceConfig;
+        const { baseUrl, apiUrl } = resolveGithubUrls(config);
+        return {
+            baseUrl,
+            apiUrl,
+            authorizationUrl: config["authorizationUrl"] || `${baseUrl}/login/oauth/authorize`,
+            tokenUrl: config["tokenUrl"] || `${baseUrl}/login/oauth/access_token`,
+            userProfileUrl: config["userProfileUrl"] || `${apiUrl}/user`,
+            userEmailUrl: config["userEmailUrl"] || `${apiUrl}/user/emails`,
+        };
+    }
+
+    /**
+     * Returns the access token of the newest active login created by a register-sync flow.
+     * Expiring tokens (GitHub Apps with expiring user tokens) are refreshed via the refresh token.
+     */
     override async getSyncDataForLoginData(
         loginData: UserLoginData,
     ): Promise<{ token: string | null; [key: string]: any }> {
-        const syncLogins = (
-            await this.activeLoginService.findValidForLoginDataSortedByExpiration(loginData, true)
-        ).filter((login) => !!login.data["accessToken"]);
-        return { token: syncLogins[0]?.data["accessToken"] ?? null };
+        const strategyInstance = await loginData.strategyInstance;
+        const config = strategyInstance.instanceConfig;
+        const token = await this.oauthSyncTokenService.getSyncToken(loginData, {
+            tokenUrl: this.resolveUrls(strategyInstance).tokenUrl,
+            clientId: config["clientId"],
+            clientSecret: config["clientSecret"],
+        });
+        return { token, type: "OAUTH" };
     }
 
     override getImsUserTemplatedValuesForLoginData(loginData: UserLoginData): object {
@@ -136,8 +160,8 @@ export class GithubStrategyService extends StrategyUsingPassport {
 
     override getLoginDataDataForImsUserTemplatedFields(imsUser: object): object | Promise<object> {
         return {
-            github_id: imsUser["github_id"],
-            github_node_id: imsUser["github_node_id"],
+            github_id: toGithubId(imsUser["github_id"]),
+            github_node_id: imsUser["github_node_id"] || undefined,
         };
     }
 
@@ -154,7 +178,7 @@ export class GithubStrategyService extends StrategyUsingPassport {
     }
 
     /**
-     * Scopes to use.
+     * Scopes to use (configurable via `loginScopes` / `syncScopes`).
      * Please note that "user:email" only returns an email if the user has a public verified email at his GitHub profile
      */
     protected override getAdditionalPassportOptions(
@@ -162,14 +186,11 @@ export class GithubStrategyService extends StrategyUsingPassport {
         context: Context | undefined,
     ): passport.AuthenticateOptions {
         const mode = context?.flow.tryType() ?? FlowType.LOGIN;
+        const config = strategyInstance.instanceConfig;
         if (mode == FlowType.REGISTER_WITH_SYNC) {
-            return {
-                scope: ["scope", "user:email", "repo"],
-            };
+            return { scope: config["syncScopes"] ?? DEFAULT_SYNC_SCOPES };
         } else {
-            return {
-                scope: ["scope", "user:email"],
-            };
+            return { scope: config["loginScopes"] ?? DEFAULT_LOGIN_SCOPES };
         }
     }
 
@@ -180,6 +201,7 @@ export class GithubStrategyService extends StrategyUsingPassport {
      * @param strategyInstance The instance of the GitHub strategy for which to find the user
      * @param accessToken The access token returned by GitHub
      * @param refreshToken The refreshToken returned by GitHub
+     * @param params The raw token response (expiration of the token)
      * @param profile The profile data for the logged in user returned by GitHub
      * @param done The done function to be called with the found login data or the error
      */
@@ -187,11 +209,12 @@ export class GithubStrategyService extends StrategyUsingPassport {
         strategyInstance: StrategyInstance,
         accessToken: string,
         refreshToken: string,
+        params: Record<string, any>,
         profile: any,
         done: (err, user: AuthResult | false, info) => void,
     ) {
         const username = profile.username;
-        const dataActiveLogin = { accessToken, refreshToken };
+        const dataActiveLogin = oauthActiveLoginDataFromTokenResponse(accessToken, refreshToken, params);
         const dataUserLoginData = {
             username,
             github_id: parseInt(profile.id),
@@ -213,11 +236,13 @@ export class GithubStrategyService extends StrategyUsingPassport {
     }
 
     public override createPassportStrategyInstance(strategyInstance: StrategyInstance): passport.Strategy {
+        const urls = this.resolveUrls(strategyInstance);
         return new passportGithub.Strategy(
             {
-                authorizationURL: strategyInstance.instanceConfig["authorizationUrl"],
-                tokenURL: strategyInstance.instanceConfig["tokenUrl"],
-                userProfileURL: strategyInstance.instanceConfig["userProfileUrl"],
+                authorizationURL: urls.authorizationUrl,
+                tokenURL: urls.tokenUrl,
+                userProfileURL: urls.userProfileUrl,
+                userEmailURL: urls.userEmailUrl,
                 clientID: strategyInstance.instanceConfig["clientId"],
                 clientSecret: strategyInstance.instanceConfig["clientSecret"],
                 callbackURL: strategyInstance.callbackUrl,
@@ -225,7 +250,7 @@ export class GithubStrategyService extends StrategyUsingPassport {
                     store: (req, state, meta, callback) => callback(null, state),
                     verify: (req, providedState, callback) => callback(null, true, providedState),
                 } as any,
-            },
+            } as passportGithub.StrategyOptions,
             this.passportUserCallback.bind(this, strategyInstance),
         );
     }
@@ -235,13 +260,20 @@ export class GithubStrategyService extends StrategyUsingPassport {
     }
 
     override getCensoredInstanceConfig(instance: StrategyInstance): object {
+        const config = instance.instanceConfig;
         return {
-            imsTemplatedFieldsFilter: instance.instanceConfig["imsTemplatedFieldsFilter"],
-            authorizationUrl: instance.instanceConfig["authorizationUrl"],
-            tokenUrl: instance.instanceConfig["tokenUrl"],
-            userProfileUrl: instance.instanceConfig["userProfileUrl"],
-            clientId: instance.instanceConfig["clientId"],
+            imsTemplatedFieldsFilter: config["imsTemplatedFieldsFilter"],
+            imsTemplateNames: config["imsTemplateNames"] ?? null,
+            baseUrl: config["baseUrl"] ?? null,
+            apiUrl: config["apiUrl"] ?? null,
+            authorizationUrl: config["authorizationUrl"] ?? null,
+            tokenUrl: config["tokenUrl"] ?? null,
+            userProfileUrl: config["userProfileUrl"] ?? null,
+            userEmailUrl: config["userEmailUrl"] ?? null,
+            clientId: config["clientId"],
             clientSecret: "**********",
+            loginScopes: config["loginScopes"] ?? null,
+            syncScopes: config["syncScopes"] ?? null,
         };
     }
 }

@@ -7,6 +7,12 @@ import { StrategyInstanceService } from "../../model/services/strategy-instance.
 import { UserLoginData } from "../../model/postgres/UserLoginData.entity.js";
 import { UserLoginDataService } from "../../model/services/user-login-data.service.js";
 import { Context } from "../../util/Context.js";
+import {
+    checkAndExtendGithubConfig,
+    githubImsFilterSchema,
+    resolveGithubUrls,
+    toGithubId,
+} from "../github/github-config.js";
 
 @Injectable()
 export class GithubTokenStrategyService extends Strategy {
@@ -20,12 +26,9 @@ export class GithubTokenStrategyService extends Strategy {
 
     override get instanceConfigSchema(): Record<string, Schema> {
         return {
-            imsTemplatedFieldsFilter: {
-                properties: {
-                    "graphql-url": { type: "string" },
-                },
-                nullable: true,
-            },
+            imsTemplatedFieldsFilter: githubImsFilterSchema,
+            baseUrl: { type: "string", nullable: true },
+            apiUrl: { type: "string", nullable: true },
         };
     }
 
@@ -56,37 +59,32 @@ export class GithubTokenStrategyService extends Strategy {
     }
 
     /**
-     * Chechs the given config is valid for a github (or github enterprise)
+     * Chechs the given config is valid for a github (or github enterprise server)
      *
-     * Needed parameters
-     * - imsTemplatedFieldsFilter containing:
-     *     - graphql-url: The URL of the github graphql endpoint.
-     *         If imsTemplatedFieldsFilter not given, defaults to "https://api.github.com/graphql"
+     * Parameters (all optional)
+     * - baseUrl: Web base URL of the GitHub instance. Default: "https://github.com"
+     * - apiUrl: REST API base URL, used to validate tokens.
+     *     Default: "https://api.github.com" for github.com, `${baseUrl}/api/v3` otherwise
+     * - imsTemplatedFieldsFilter: Fields an IMS must have to belong to this instance.
+     *     Default: `{"github-url": baseUrl}`. Must contain `github-url` or the legacy `graphql-url`.
+     *     If only the legacy `graphql-url` is given, base and API URL are derived from it.
      *
      * @param instanceConfig The instance config for a github-token strategy instance to check
-     * @returns The extended config (with default parameters for the global github) if check successful
+     * @returns The extended config if check successful
      */
     protected override checkAndExtendInstanceConfig(instanceConfig: object): object {
-        const resultingConfig = instanceConfig;
-
-        if (resultingConfig["imsTemplatedFieldsFilter"]) {
-            const githubUrl = resultingConfig["imsTemplatedFieldsFilter"]["graphql-url"];
-            if (!githubUrl) {
-                throw new Error("At least GitHub URL must be given in imsTemplatedFieldsFilter");
-            }
-        } else {
-            resultingConfig["imsTemplatedFieldsFilter"] = {
-                "graphql-url": "https://api.github.com/graphql",
-            };
+        try {
+            checkAndExtendGithubConfig(instanceConfig);
+        } catch (err: any) {
+            throw new Error("Instance config for github-token instance invalid: " + err.message);
         }
-
         return super.checkAndExtendInstanceConfig(instanceConfig);
     }
 
     override async getSyncDataForLoginData(
         loginData: UserLoginData,
     ): Promise<{ token: string | null; [key: string]: any }> {
-        return { token: loginData.data["token"] ?? null };
+        return { token: loginData.data["token"] ?? null, type: "PAT" };
     }
 
     override getImsUserTemplatedValuesForLoginData(loginData: UserLoginData): object {
@@ -101,8 +99,8 @@ export class GithubTokenStrategyService extends Strategy {
 
     override getLoginDataDataForImsUserTemplatedFields(imsUser: object): object | Promise<object> {
         return {
-            github_id: imsUser["github_id"],
-            github_node_id: imsUser["github_node_id"],
+            github_id: toGithubId(imsUser["github_id"]),
+            github_node_id: imsUser["github_node_id"] || undefined,
         };
     }
 
@@ -113,6 +111,9 @@ export class GithubTokenStrategyService extends Strategy {
     override getCensoredInstanceConfig(instance: StrategyInstance): object {
         return {
             imsTemplatedFieldsFilter: instance.instanceConfig["imsTemplatedFieldsFilter"],
+            imsTemplateNames: instance.instanceConfig["imsTemplateNames"] ?? null,
+            baseUrl: instance.instanceConfig["baseUrl"] ?? null,
+            apiUrl: instance.instanceConfig["apiUrl"] ?? null,
         };
     }
 
@@ -127,40 +128,44 @@ export class GithubTokenStrategyService extends Strategy {
         email: string;
         token: string;
     } | null> {
-        const graphqlQuery = `
-        {
-            viewer {
-                id
-                databaseId
-                login
-                name
-                email
-            }
+        if (typeof token !== "string" || token.trim().length == 0) {
+            return null;
         }
-        `;
-        const response = await fetch(strategyInstance.instanceConfig["imsTemplatedFieldsFilter"]["graphql-url"], {
-            method: "POST",
-            headers: {
-                Authorization: `Bearer ${token}`,
-                "Content-Type": "application/json",
-            },
-            body: JSON.stringify({ query: graphqlQuery }),
-        });
+        // REST works the same for github.com (https://api.github.com/user)
+        // and GitHub Enterprise Server (https://HOST/api/v3/user)
+        const { apiUrl } = resolveGithubUrls(strategyInstance.instanceConfig);
+        let response: Response;
+        try {
+            response = await fetch(`${apiUrl}/user`, {
+                method: "GET",
+                headers: {
+                    Authorization: `Bearer ${token.trim()}`,
+                    Accept: "application/vnd.github+json",
+                    "User-Agent": "gropius-login-service",
+                },
+                signal: AbortSignal.timeout(30 * 1000),
+            });
+        } catch {
+            return null;
+        }
 
         if (!response.ok) {
             return null;
         }
 
-        const data = await response.json();
-        const userData = data.data.viewer;
+        const userData = await response.json();
+        const githubId = toGithubId(userData?.id);
+        if (githubId === undefined || !userData.login) {
+            return null;
+        }
 
         return {
-            github_id: userData.databaseId,
-            github_node_id: userData.id,
+            github_id: githubId,
+            github_node_id: userData.node_id,
             username: userData.login,
-            displayName: userData.name,
-            email: userData.email,
-            token,
+            displayName: userData.name ?? userData.login,
+            email: userData.email ?? undefined,
+            token: token.trim(),
         };
     }
 
@@ -198,8 +203,8 @@ export class GithubTokenStrategyService extends Strategy {
             if (loginData.data["github_id"] !== userLoginData.github_id) {
                 throw new HttpException("Token does not match the user", HttpStatus.BAD_REQUEST);
             }
-            loginData.data["token"] = token;
-            this.loginDataService.save(loginData);
+            loginData.data["token"] = userLoginData.token;
+            await this.loginDataService.save(loginData);
         } else {
             throw new HttpException("Unknown action", HttpStatus.BAD_REQUEST);
         }
