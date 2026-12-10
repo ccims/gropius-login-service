@@ -1,4 +1,5 @@
 import { ApiHideProperty } from "@nestjs/swagger";
+import { loginDataEncryptionTransformer } from "../../util/login-data-encryption.js";
 import { Column, Entity, JoinColumn, ManyToOne, OneToMany, PrimaryGeneratedColumn } from "typeorm";
 import { ActiveLogin } from "./ActiveLogin.entity.js";
 import { LoginUser } from "./LoginUser.entity.js";
@@ -72,7 +73,7 @@ export class UserLoginData {
      * The exact data and structure stored depends on the strategy and their usage.
      * It will be set on initial registration of a authentication and not changed afterwards.
      */
-    @Column("jsonb")
+    @Column("jsonb", { transformer: loginDataEncryptionTransformer })
     @ApiHideProperty()
     data: any;
 

@@ -3,7 +3,8 @@ import { AppModule } from "./app.module.js";
 import { SwaggerModule, DocumentBuilder } from "@nestjs/swagger";
 import { OpenApiTag } from "./util/openapi-tag.js";
 import { ConfigModule } from "@nestjs/config";
-import type { LogLevel } from "@nestjs/common";
+import { Logger, type LogLevel } from "@nestjs/common";
+import { checkLoginDataEncryptionAtStartup } from "./util/login-data-encryption.js";
 // cookie-session is a CommonJS `export =` module; under ESM the default import is the callable itself.
 import session from "cookie-session";
 import type { NextFunction, Request, Response } from "express";
@@ -22,6 +23,7 @@ async function bootstrap() {
 
     await ConfigModule.envVariablesLoaded;
     const config = app.get(ConfigService);
+    checkLoginDataEncryptionAtStartup(new Logger("LoginDataEncryption"));
 
     if (
         (process.env.GROPIUS_LOGIN_ENABLE_OPENAPI as unknown) != false &&
