@@ -104,7 +104,8 @@ export class SyncImsUserController {
         }
 
         const loginData = await imsUser.loginData;
-        const primary = await this.getSyncDataIfAllowed(loginData, imsUserDetail.ims);
+        const consentCache = new Map<string, Promise<string | undefined>>();
+        const primary = await this.getSyncDataIfAllowed(loginData, imsUserDetail.ims, consentCache);
         if (primary.data?.token) {
             return { ...primary.data, isImsUserKnown: true, message: null };
         }
@@ -112,7 +113,7 @@ export class SyncImsUserController {
         // The linked login data cannot provide a token (e.g. blocked, sync disabled for its strategy instance,
         // or no sync token). Other login data of the same user for the same IMS account may
         // (e.g. a PAT next to an OAuth login).
-        const fallback = await this.getSyncDataFromOtherLoginData(imsUserId, imsUserDetail, loginData);
+        const fallback = await this.getSyncDataFromOtherLoginData(imsUserId, imsUserDetail, loginData, consentCache);
         if (fallback?.token) {
             return { ...fallback, isImsUserKnown: true, message: null };
         }
@@ -128,15 +129,19 @@ export class SyncImsUserController {
      * Gets the sync data (token) of a login data, if the login data and its strategy instance allow it:
      * the login data must be VALID (not blocked / not waiting for registration),
      * the strategy instance must have sync enabled,
-     * and the strategy instance must be responsible for the IMS the token is used for.
+     * the strategy instance must be responsible for the IMS the token is used for,
+     * and the Gropius user owning the login data must have allowed syncing others' content on the IMS
+     * (`CAN_SYNC_OTHERS`): the sync writes the content of all users through this token.
      *
      * @param loginData The login data to get the token for
      * @param ims The IMS the token will be used for
+     * @param consentCache Consent check results per Gropius user id (one request)
      * @returns The sync data, or the reason why there is none
      */
     private async getSyncDataIfAllowed(
         loginData: UserLoginData,
         ims: ImsUserWithDetail["ims"],
+        consentCache: Map<string, Promise<string | undefined>>,
     ): Promise<{ data?: { token: string | null; [key: string]: any }; reason?: string }> {
         if (loginData.state != LoginState.VALID) {
             return { reason: `Login data of the ims user is not valid (state ${loginData.state})` };
@@ -156,6 +161,10 @@ export class SyncImsUserController {
             );
             return { reason: "The strategy instance of the ims user does not match the given IMS" };
         }
+        const consentRefusal = await this.checkSyncOthersConsent(loginData, ims.id, consentCache);
+        if (consentRefusal) {
+            return { reason: consentRefusal };
+        }
         try {
             const data = await strategy.getSyncDataForLoginData(loginData);
             return { data, reason: data?.token ? undefined : "No sync token available for this ims user" };
@@ -163,6 +172,53 @@ export class SyncImsUserController {
             this.logger.warn(`Error while getting the sync token of login data ${loginData.id}`, err);
             return { reason: "Error while getting the sync token" };
         }
+    }
+
+    /**
+     * Checks that the Gropius user owning the login data is in the sync-others consent set of the IMS
+     * (`IMS.syncOthersAllowedBy`). Fails closed if the backend cannot answer.
+     *
+     * @param loginData The login data whose token would be handed out
+     * @param imsId The neo4j id of the IMS
+     * @param consentCache Results per Gropius user id (one request)
+     * @returns `undefined` if allowed, else the reason for the refusal
+     */
+    private async checkSyncOthersConsent(
+        loginData: UserLoginData,
+        imsId: string,
+        consentCache: Map<string, Promise<string | undefined>>,
+    ): Promise<string | undefined> {
+        const gropiusUserId = (await loginData.user)?.neo4jId;
+        if (!gropiusUserId) {
+            return "The ims user is not linked to a Gropius user, so syncing others' content cannot be allowed";
+        }
+        let result = consentCache.get(gropiusUserId);
+        if (!result) {
+            result = this.imsUserFindingService.isSyncOthersAllowedOnIms(imsId, gropiusUserId).then(
+                (allowed) => {
+                    if (allowed) {
+                        return undefined;
+                    }
+                    this.logger.warn(
+                        `Refused token of login data ${loginData.id}: Gropius user ${gropiusUserId} ` +
+                            `has not allowed syncing others' content on IMS ${imsId}`,
+                    );
+                    return (
+                        "The owner of this IMS user has not allowed syncing others' content " +
+                        "on this IMS (CAN_SYNC_OTHERS)"
+                    );
+                },
+                (err: any) => {
+                    this.logger.warn(
+                        `Could not check the sync consent of Gropius user ${gropiusUserId} on IMS ${imsId}: ` +
+                            `${err?.message ?? err}`,
+                    );
+                    return "Could not verify that the owner of this IMS user allowed syncing others' content";
+                },
+            );
+            consentCache.set(gropiusUserId, result);
+        }
+        return result;
     }
 
     /**
@@ -178,6 +234,7 @@ export class SyncImsUserController {
         imsUserId: string,
         imsUserDetail: ImsUserWithDetail,
         linkedLoginData: UserLoginData,
+        consentCache: Map<string, Promise<string | undefined>>,
     ): Promise<{ token: string | null; [key: string]: any } | null> {
         const userId = (await linkedLoginData.user)?.id;
         if (!userId) {
@@ -194,7 +251,7 @@ export class SyncImsUserController {
             if (loginData.id == linkedLoginData.id || (await loginData.user)?.id != userId) {
                 continue;
             }
-            const result = await this.getSyncDataIfAllowed(loginData, imsUserDetail.ims);
+            const result = await this.getSyncDataIfAllowed(loginData, imsUserDetail.ims, consentCache);
             if (result.data?.token) {
                 return result.data;
             }

@@ -84,6 +84,26 @@ const getImsUsersAndImsFieldsByTemplatedFieldValuesQuery: TypedDocumentNode<
 `);
 
 /**
+ * Returns the IMS with the given id only if the given GropiusUser is in its `syncOthersAllowedBy` set,
+ * i.e. the user allowed the sync to use their IMS account for content of other users on this IMS
+ * (`CAN_SYNC_OTHERS`, set with `updateSyncPermissions`). Typed by hand, as it is not part of the generated client.
+ */
+const getImsSyncOthersConsentQuery: TypedDocumentNode<
+    { imss: { nodes: { id: string }[] } },
+    { imsId: string; gropiusUserId: string }
+> = parse(`
+    query getImsSyncOthersConsent($imsId: ID!, $gropiusUserId: ID!) {
+        imss(filter: { id: { eq: $imsId }, syncOthersAllowedBy: { any: { id: { eq: $gropiusUserId } } } }) {
+            __typename
+            nodes {
+                __typename
+                id
+            }
+        }
+    }
+`);
+
+/**
  * An IMSUser as loaded from the backend, including its IMS
  */
 export type ImsUserWithDetail = ImsUserWithDetailFragment;
@@ -243,6 +263,24 @@ export class ImsUserFindingService {
             return false;
         }
         return this.checkIfInstanceMatches(strategy, instance, ims, jsonFieldArrayToObject(ims.templatedFields));
+    }
+
+    /**
+     * Checks whether a GropiusUser allowed the sync to write content of other users on an IMS with their
+     * IMS account (`CAN_SYNC_OTHERS` / `IMS.syncOthersAllowedBy`).
+     *
+     * @param imsId The neo4j id of the IMS
+     * @param gropiusUserId The neo4j id of the GropiusUser
+     * @returns `true` iff the user is in the sync-others consent set of the IMS
+     * @throws If the backend cannot answer (callers must fail closed)
+     */
+    async isSyncOthersAllowedOnIms(imsId: string, gropiusUserId: string): Promise<boolean> {
+        const result = await this.graphqlService.request(getImsSyncOthersConsentQuery, { imsId, gropiusUserId });
+        const nodes = result?.imss?.nodes;
+        if (!Array.isArray(nodes)) {
+            throw new Error("Unexpected response of the backend for the sync consent");
+        }
+        return nodes.some((node) => node?.id === imsId);
     }
 
     /**

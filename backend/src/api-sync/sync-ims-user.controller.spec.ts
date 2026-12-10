@@ -32,7 +32,7 @@ function loginData(id: string, inst: StrategyInstance, userId: string, data: obj
     result.state = LoginState.VALID;
     result.data = data;
     result.strategyInstance = Promise.resolve(inst);
-    result.user = Promise.resolve({ id: userId } as any);
+    result.user = Promise.resolve({ id: userId, neo4jId: `gropius-${userId}` } as any);
     return result;
 }
 
@@ -53,6 +53,9 @@ describe("SyncImsUserController.getIMSToken", () => {
     let allLoginData: UserLoginData[];
     let imsUserLinks: Map<string, UserLoginData>;
     let backendImsUsers: Map<string, { ims: FakeIms; gitlabId: string }>;
+    /** `${imsId}|${gropiusUserId}` of the users in `IMS.syncOthersAllowedBy`; `null`: backend fails */
+    let syncOthersConsents: Set<string> | null;
+    let consentQueries: number;
     let controller: SyncImsUserController;
     let findingService: ImsUserFindingService;
 
@@ -96,6 +99,14 @@ describe("SyncImsUserController.getIMSToken", () => {
                         },
                     };
                 }
+                if (name == "getImsSyncOthersConsent") {
+                    consentQueries++;
+                    if (syncOthersConsents == null) {
+                        throw new Error("backend down");
+                    }
+                    const allowed = syncOthersConsents.has(`${variables.imsId}|${variables.gropiusUserId}`);
+                    return { imss: { nodes: allowed ? [{ id: variables.imsId }] : [] } };
+                }
                 if (name == "getImsUsersAndImsFieldsByTemplatedFieldValues") {
                     // login-side search: the filter only pins gitlab-url, both IMSs match it
                     return {
@@ -132,6 +143,8 @@ describe("SyncImsUserController.getIMSToken", () => {
             ["imsuser-good", victimLoginData],
             ["imsuser-evil-api", victimLoginData],
         ]);
+        syncOthersConsents = new Set(["ims-good|gropius-user-victim", "ims-evil|gropius-user-victim"]);
+        consentQueries = 0;
         backendImsUsers = new Map([
             ["imsuser-good", { ims: ims("ims-good", { "gitlab-url": GOOD_HOST }), gitlabId: "7" }],
             [
@@ -230,5 +243,57 @@ describe("SyncImsUserController.getIMSToken", () => {
         const result = await findingService.findImsUserIdsForLoginData(allLoginData[0]);
         assert.deepEqual(result.imsUserIds, ["imsuser-good"]);
         assert.deepEqual(result.imsIdsWithoutImsUsers, []);
+    });
+
+    describe("sync-others consent (CAN_SYNC_OTHERS)", () => {
+        it("refuses the token if the owner has not allowed syncing others' content on the IMS", async () => {
+            syncOthersConsents = new Set(["ims-other|gropius-user-victim"]);
+            const result = await controller.getIMSToken("imsuser-good", "ims-good");
+            assert.equal(result.token, null);
+            assert.equal(result.isImsUserKnown, true);
+            assert.match(result.message, /has not allowed syncing others' content on this IMS \(CAN_SYNC_OTHERS\)/);
+        });
+
+        it("refuses the token if another user consented, but not the owner", async () => {
+            syncOthersConsents = new Set(["ims-good|gropius-someone-else"]);
+            const result = await controller.getIMSToken("imsuser-good", "ims-good");
+            assert.equal(result.token, null);
+        });
+
+        it("fails closed if the backend cannot answer the consent query", async () => {
+            syncOthersConsents = null;
+            const result = await controller.getIMSToken("imsuser-good", "ims-good");
+            assert.equal(result.token, null);
+            assert.match(result.message, /Could not verify/);
+        });
+
+        it("refuses the token if the login data has no Gropius user", async () => {
+            allLoginData[0].user = Promise.resolve({ id: "user-victim", neo4jId: null } as any);
+            const result = await controller.getIMSToken("imsuser-good", "ims-good");
+            assert.equal(result.token, null);
+        });
+
+        it("applies the consent check to the fallback login data, querying once per user", async () => {
+            const second = instance("inst-second", { baseUrl: GOOD_HOST });
+            instances.push(second);
+            const secondLoginData = loginData("ld-second", second, "user-victim", {
+                gitlab_id: "7",
+                token: "second-token",
+            });
+            secondLoginData["_instanceId"] = second.id;
+            allLoginData.push(secondLoginData);
+            // the linked login data has no token, so the fallback is tried
+            allLoginData[0].data = { gitlab_id: "7" };
+
+            syncOthersConsents = new Set();
+            const refused = await controller.getIMSToken("imsuser-good", "ims-good");
+            assert.equal(refused.token, null);
+            assert.match(refused.message, /CAN_SYNC_OTHERS/);
+            assert.equal(consentQueries, 1);
+
+            syncOthersConsents = new Set(["ims-good|gropius-user-victim"]);
+            const allowed = await controller.getIMSToken("imsuser-good", "ims-good");
+            assert.equal(allowed.token, "second-token");
+        });
     });
 });
