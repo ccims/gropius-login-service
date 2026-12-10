@@ -30,6 +30,11 @@ export interface ForgeDescriptor {
     tokenPath: string;
     /** Default scopes for login / registration */
     defaultLoginScopes: string[];
+    /**
+     * Default scopes for login / registration if sync is disabled for the strategy instance.
+     * Default: {@link defaultLoginScopes}
+     */
+    defaultLoginScopesWithoutSync?: string[];
     /** Default scopes when registering for sync */
     defaultSyncScopes: string[];
     /** Whether to send `redirect_uri` with refresh token requests */
@@ -135,6 +140,18 @@ export function resolveForgeUrls(
 }
 
 /**
+ * The URL constraints an IMS must fulfil to match a forge strategy instance (in addition to the IMS filter):
+ * its `<type>-api-url`, if set, must be the API URL the instance uses.
+ *
+ * @param descriptor The forge type
+ * @param instanceConfig The instance config
+ * @returns Map of IMS templated field to the required URL
+ */
+export function forgeImsUrlConstraints(descriptor: ForgeDescriptor, instanceConfig: object): Record<string, string> {
+    return { [`${descriptor.type}-api-url`]: resolveForgeUrls(descriptor, instanceConfig).apiUrl };
+}
+
+/**
  * Fetches the user owning the given token, usually from `<api>/user`.
  *
  * @param descriptor The forge type
@@ -214,6 +231,9 @@ export const GITEA_DESCRIPTOR: ForgeDescriptor = {
     authorizePath: "/login/oauth/authorize",
     tokenPath: "/login/oauth/access_token",
     defaultLoginScopes: ["read:user", "read:repository", "write:issue"],
+    // Without sync, the token is only used to read the profile. If sync is enabled later, users have to
+    // re-authorize the application once (Gitea remembers the granted scopes).
+    defaultLoginScopesWithoutSync: ["read:user"],
     defaultSyncScopes: ["read:user", "read:repository", "write:issue"],
     sendRedirectUriOnRefresh: false,
     // Gitea answers `unauthorized_client` if a refresh token is used twice (with INVALIDATE_REFRESH_TOKENS)

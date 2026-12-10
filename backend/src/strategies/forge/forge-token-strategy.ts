@@ -12,6 +12,7 @@ import {
     fetchForgeUser,
     type ForgeDescriptor,
     forgeImsFilterSchema,
+    forgeImsUrlConstraints,
     resolveForgeUrls,
     toForgeId,
 } from "./forge-config.js";
@@ -105,6 +106,10 @@ export abstract class ForgeTokenStrategy extends Strategy {
         };
     }
 
+    override getImsUrlConstraintsForStrategyInstance(instance: StrategyInstance): Record<string, string> {
+        return forgeImsUrlConstraints(this.descriptor, instance.instanceConfig);
+    }
+
     override getLoginDataDataForImsUserTemplatedFields(imsUser: object): object {
         return {
             [this.descriptor.idField]: toForgeId(imsUser[this.descriptor.idField]),
@@ -166,7 +171,8 @@ export abstract class ForgeTokenStrategy extends Strategy {
         req: any,
         res: any,
     ): Promise<PerformAuthResult> {
-        const token = req.query["token"];
+        // Submitted as form field (POST body) by the login frontend; never read from the URL (logs, history)
+        const token = req.body?.["token"];
 
         const userLoginData = await this.getUserData(token, strategyInstance);
         if (userLoginData == null) {

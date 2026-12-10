@@ -11,6 +11,30 @@ import { AuthException } from "../errors/AuthException.js";
 import { Context } from "../util/Context.js";
 
 /**
+ * Keys of login data / active login data that hold credentials and must not be logged
+ */
+const SECRET_KEYS = ["token", "refreshToken", "accessToken"];
+
+/**
+ * Returns a shallow copy of the given data with credential values replaced, for logging
+ *
+ * @param data The login data data (or any object)
+ * @returns The copy safe to log
+ */
+export function redactSecrets(data: unknown): unknown {
+    if (data === null || typeof data !== "object" || Array.isArray(data)) {
+        return data;
+    }
+    const copy = { ...data };
+    for (const key of SECRET_KEYS) {
+        if (copy[key] !== undefined && copy[key] !== null) {
+            copy[key] = "[REDACTED]";
+        }
+    }
+    return copy;
+}
+
+/**
  * Contains the logic how the system is supposed to create and link
  * login data and active logins when users authenticate.
  * Defines how the sign up and sign in prcess work from the point
@@ -90,7 +114,7 @@ export class PerformAuthFunctionService {
         instance: StrategyInstance,
         supportsSync: boolean,
     ): Promise<ActiveLogin> {
-        this.logger.debug("Registering new user with login data", authResult.dataUserLoginData);
+        this.logger.debug("Registering new user with login data", redactSecrets(authResult.dataUserLoginData));
         let loginData = new UserLoginData();
         loginData.data = authResult.dataUserLoginData;
         loginData.state = LoginState.WAITING_FOR_REGISTER;

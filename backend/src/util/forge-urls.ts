@@ -35,6 +35,59 @@ export function normalizeBaseUrl(url: string, name = "url"): string {
 }
 
 /**
+ * Normalizes a URL for comparing two URLs that should point to the same place:
+ * scheme and host lower case (done by `URL`), default ports removed, no trailing slash, no fragment.
+ *
+ * @param url The URL
+ * @returns The normalized URL, or null if the value is not an absolute http(s) URL
+ */
+export function normalizeUrlForComparison(url: unknown): string | null {
+    if (typeof url !== "string" || url.trim().length == 0) {
+        return null;
+    }
+    let parsed: URL;
+    try {
+        parsed = new URL(url.trim());
+    } catch {
+        return null;
+    }
+    // URLs with credentials are never considered equal to anything
+    if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.username || parsed.password) {
+        return null;
+    }
+    const path = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.protocol}//${parsed.host}${path}${parsed.search}`;
+}
+
+/**
+ * Checks the URL fields of an IMS against the URLs a strategy instance resolves to.
+ *
+ * For every field in `requiredUrls`, the IMS value must be absent (null, undefined or empty string;
+ * the sync then derives the URL itself from the fields already matched by the IMS filter)
+ * or point to the same URL after {@link normalizeUrlForComparison}.
+ *
+ * @param imsTemplatedValues The templated field values of the IMS
+ * @param requiredUrls Map of IMS templated field name to the URL the instance uses
+ * @returns `true` iff no field contradicts the instance
+ */
+export function imsUrlsMatch(imsTemplatedValues: object, requiredUrls: Record<string, string> | null): boolean {
+    if (!requiredUrls) {
+        return true;
+    }
+    for (const [field, expected] of Object.entries(requiredUrls)) {
+        const actual = imsTemplatedValues?.[field];
+        if (actual === null || actual === undefined || actual === "") {
+            continue;
+        }
+        const normalizedActual = normalizeUrlForComparison(actual);
+        if (normalizedActual == null || normalizedActual !== normalizeUrlForComparison(expected)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
  * Whether the given base URL is the public github.com (as opposed to a GitHub Enterprise Server)
  */
 export function isGithubDotCom(baseUrl: string): boolean {

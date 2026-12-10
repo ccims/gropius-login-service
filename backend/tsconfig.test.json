@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "//": "Compiles the service including the *.spec.ts unit tests to dist-test, run with the node test runner (npm test).",
+  "compilerOptions": {
+    "outDir": "./dist-test",
+    "rootDir": "./src",
+    "incremental": false,
+    "declaration": false,
+    "sourceMap": true
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["node_modules", "dist", "dist-test"]
+}

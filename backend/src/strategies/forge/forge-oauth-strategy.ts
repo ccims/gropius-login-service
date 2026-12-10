@@ -19,6 +19,7 @@ import {
     fetchForgeUser,
     type ForgeDescriptor,
     forgeImsFilterSchema,
+    forgeImsUrlConstraints,
     resolveForgeUrls,
     toForgeId,
 } from "./forge-config.js";
@@ -135,7 +136,10 @@ export abstract class ForgeOAuthStrategy extends StrategyUsingPassport {
         if (mode == FlowType.REGISTER_WITH_SYNC) {
             return { scope: config["syncScopes"] ?? this.descriptor.defaultSyncScopes };
         }
-        return { scope: config["loginScopes"] ?? this.descriptor.defaultLoginScopes };
+        const defaultLoginScopes = strategyInstance.isSyncActive
+            ? this.descriptor.defaultLoginScopes
+            : (this.descriptor.defaultLoginScopesWithoutSync ?? this.descriptor.defaultLoginScopes);
+        return { scope: config["loginScopes"] ?? defaultLoginScopes };
     }
 
     /**
@@ -227,6 +231,10 @@ export abstract class ForgeOAuthStrategy extends StrategyUsingPassport {
             displayName: loginData.data["displayName"],
             email: loginData.data["email"],
         };
+    }
+
+    override getImsUrlConstraintsForStrategyInstance(instance: StrategyInstance): Record<string, string> {
+        return forgeImsUrlConstraints(this.descriptor, instance.instanceConfig);
     }
 
     override getLoginDataDataForImsUserTemplatedFields(imsUser: object): object {

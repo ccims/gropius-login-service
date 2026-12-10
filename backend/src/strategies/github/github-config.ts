@@ -98,6 +98,17 @@ export function resolveGithubUrls(instanceConfig: object): ResolvedGithubUrls {
 }
 
 /**
+ * The URL constraints an IMS must fulfil to match a GitHub strategy instance (in addition to the IMS filter):
+ * its `github-api-url`, if set, must be the API URL the instance uses.
+ *
+ * @param instanceConfig The instance config
+ * @returns Map of IMS templated field to the required URL
+ */
+export function githubImsUrlConstraints(instanceConfig: object): Record<string, string> {
+    return { "github-api-url": resolveGithubUrls(instanceConfig).apiUrl };
+}
+
+/**
  * Converts a github id from an IMSUser templated field to the JSON number stored in login data
  * (the `jsonb @>` match is type sensitive).
  *

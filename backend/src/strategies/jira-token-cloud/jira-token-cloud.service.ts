@@ -165,8 +165,9 @@ export class JiraTokenCloudStrategyService extends Strategy {
         req: any,
         res: any,
     ): Promise<PerformAuthResult> {
-        const token = req.query["token"];
-        const email = req.query["email"];
+        // Submitted as form field (POST body) by the login frontend; never read from the URL (logs, history)
+        const token = req.body?.["token"];
+        const email = req.body?.["email"];
 
         const userLoginData = await this.getUserData(token, email, strategyInstance);
         if (userLoginData == null) {

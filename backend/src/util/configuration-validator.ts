@@ -62,7 +62,11 @@ export const validationSchema = Joi.object({
 
     GROPIUS_ENDPOINT: Joi.string().uri().required(),
 
-    GROPIUS_LOGIN_SYNC_API_SECRET: Joi.string().min(16).required(),
+    GROPIUS_LOGIN_SYNC_API_SECRET: Joi.string()
+        .min(16)
+        .required()
+        // Placeholders of the example configs (e.g. `TODO_loginSecret`) are publicly known
+        .pattern(/^TODO/i, { invert: true, name: "placeholder (starting with TODO)" }),
     GROPIUS_IMS_TOKEN_REFRESH_SKEW_MS: Joi.number()
         .min(0)
         .default(5 * 60 * 1000),

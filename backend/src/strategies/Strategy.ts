@@ -236,6 +236,24 @@ export abstract class Strategy {
     }
 
     /**
+     * Returns IMS templated URL fields that must either be absent on an IMS or equal (after normalization)
+     * to the given URL for the IMS to match the given instance,
+     * in addition to {@link getImsTemplatedValuesForStrategyInstance}.
+     *
+     * Used for the API URL (`<type>-api-url`): the default IMS filter only pins the web URL, so without this check
+     * an IMS with the real web URL but a foreign API URL would match the instance, and tokens or identities
+     * of the instance would be used against the foreign host.
+     *
+     * Default: no constraint. Overridden by the forge strategies.
+     *
+     * @param instance The strategy instance
+     * @returns Map of IMS templated field name to the URL the instance uses, or null
+     */
+    getImsUrlConstraintsForStrategyInstance(instance: StrategyInstance): Record<string, string> | null {
+        return null;
+    }
+
+    /**
      * Returns the names of the IMS templates that an IMS must use in order to be matched by the given instance.
      * Configured via the optional `imsTemplateNames` entry of the instance config.
      *

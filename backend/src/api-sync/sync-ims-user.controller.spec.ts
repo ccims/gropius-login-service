@@ -1,0 +1,234 @@
+// Loads the entities in the order the app does (they import each other; a different order fails)
+import "../model/model.module.js";
+import { beforeEach, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { HttpException } from "@nestjs/common";
+import { SyncImsUserController } from "./sync-ims-user.controller.js";
+import { ImsUserFindingService } from "../backend-services/ims-user-finding.service.js";
+import { StrategiesService } from "../model/services/strategies.service.js";
+import { GitlabTokenStrategyService } from "../strategies/gitlab-token/gitlab-token.service.js";
+import { checkAndExtendForgeConfig, GITLAB_DESCRIPTOR } from "../strategies/forge/forge-config.js";
+import { LoginState, UserLoginData } from "../model/postgres/UserLoginData.entity.js";
+import { StrategyInstance } from "../model/postgres/StrategyInstance.entity.js";
+
+/**
+ * Tests of the token handout (T1) and the IMS matching (I1) with the real `gitlab-token` strategy
+ * and the real IMSUser finding service; the backend (GraphQL) and the database are faked.
+ */
+
+const GOOD_HOST = "https://gitlab.example.org";
+
+function instance(id: string, config: object, isSyncActive = true): StrategyInstance {
+    const result = new StrategyInstance("gitlab-token");
+    result.id = id;
+    result.instanceConfig = checkAndExtendForgeConfig(GITLAB_DESCRIPTOR, { ...config });
+    result.isSyncActive = isSyncActive;
+    return result;
+}
+
+function loginData(id: string, inst: StrategyInstance, userId: string, data: object): UserLoginData {
+    const result = new UserLoginData();
+    result.id = id;
+    result.state = LoginState.VALID;
+    result.data = data;
+    result.strategyInstance = Promise.resolve(inst);
+    result.user = Promise.resolve({ id: userId } as any);
+    return result;
+}
+
+interface FakeIms {
+    id: string;
+    templatedFields: { name: string; value: any }[];
+}
+
+function ims(id: string, fields: Record<string, string>): FakeIms {
+    return {
+        id,
+        templatedFields: Object.entries(fields).map(([name, value]) => ({ name, value })),
+    };
+}
+
+describe("SyncImsUserController.getIMSToken", () => {
+    let instances: StrategyInstance[];
+    let allLoginData: UserLoginData[];
+    let imsUserLinks: Map<string, UserLoginData>;
+    let backendImsUsers: Map<string, { ims: FakeIms; gitlabId: string }>;
+    let controller: SyncImsUserController;
+    let findingService: ImsUserFindingService;
+
+    beforeEach(() => {
+        const strategiesService = new StrategiesService();
+        const strategyInstanceService = {
+            findBy: async ({ type }) => instances.filter((i) => i.type == type),
+        } as any;
+        const loginDataService = {
+            findForStrategyWithDataContaining: async (inst: StrategyInstance, data: object) =>
+                allLoginData.filter(
+                    (ld) =>
+                        ld["_instanceId"] == inst.id &&
+                        Object.entries(data).every(([key, value]) => ld.data[key] === value),
+                ),
+        } as any;
+        new GitlabTokenStrategyService(strategiesService, strategyInstanceService, loginDataService);
+
+        const imsUserService = {
+            findOneBy: async ({ neo4jId }) => {
+                const linked = imsUserLinks.get(neo4jId);
+                return linked ? { neo4jId, loginData: Promise.resolve(linked) } : null;
+            },
+        } as any;
+        const graphqlService = {
+            request: async (document: any, variables: any) => {
+                const name = document.definitions.find((d) => d.kind == "OperationDefinition")?.name?.value;
+                if (name == "getImsUserDetails") {
+                    const user = backendImsUsers.get(variables.imsUserId);
+                    if (!user) {
+                        return { node: null };
+                    }
+                    return {
+                        node: {
+                            __typename: "IMSUser",
+                            id: variables.imsUserId,
+                            username: "victim",
+                            displayName: "Victim",
+                            templatedFields: [{ name: "gitlab_id", value: user.gitlabId }],
+                            ims: { ...user.ims, name: "IMS", description: "", template: { id: "t", name: "GitLab" } },
+                        },
+                    };
+                }
+                if (name == "getImsUsersAndImsFieldsByTemplatedFieldValues") {
+                    // login-side search: the filter only pins gitlab-url, both IMSs match it
+                    return {
+                        imss: {
+                            nodes: [...backendImsUsers.entries()].map(([id, user]) => ({
+                                id: user.ims.id,
+                                templatedFields: user.ims.templatedFields,
+                                users: { nodes: [{ id }] },
+                            })),
+                        },
+                    };
+                }
+                throw new Error(`Unexpected query ${name}`);
+            },
+        } as any;
+        findingService = new ImsUserFindingService(
+            graphqlService,
+            strategiesService,
+            loginDataService,
+            imsUserService,
+            {} as any,
+        );
+        controller = new SyncImsUserController(imsUserService, strategiesService, findingService);
+
+        const goodInstance = instance("inst-good", { baseUrl: GOOD_HOST });
+        instances = [goodInstance];
+        const victimLoginData = loginData("ld-victim", goodInstance, "user-victim", {
+            gitlab_id: "7",
+            token: "victim-token",
+        });
+        victimLoginData["_instanceId"] = goodInstance.id;
+        allLoginData = [victimLoginData];
+        imsUserLinks = new Map([
+            ["imsuser-good", victimLoginData],
+            ["imsuser-evil-api", victimLoginData],
+        ]);
+        backendImsUsers = new Map([
+            ["imsuser-good", { ims: ims("ims-good", { "gitlab-url": GOOD_HOST }), gitlabId: "7" }],
+            [
+                "imsuser-evil-api",
+                {
+                    ims: ims("ims-evil", {
+                        "gitlab-url": GOOD_HOST,
+                        "gitlab-api-url": "https://attacker.example.com/api/v4",
+                    }),
+                    gitlabId: "7",
+                },
+            ],
+        ]);
+    });
+
+    it("refuses requests without imsId with 400 and token null", async () => {
+        for (const imsId of [undefined, "", "  ", ["a", "b"]]) {
+            await assert.rejects(
+                () => controller.getIMSToken("imsuser-good", imsId),
+                (err: any) => {
+                    assert.ok(err instanceof HttpException);
+                    assert.equal(err.getStatus(), 400);
+                    assert.equal((err.getResponse() as any).token, null);
+                    return true;
+                },
+            );
+        }
+    });
+
+    it("hands out the token for the IMS of the IMSUser", async () => {
+        const result = await controller.getIMSToken("imsuser-good", "ims-good");
+        assert.equal(result.token, "victim-token");
+        assert.equal(result.isImsUserKnown, true);
+        assert.equal(result.type, "PAT");
+    });
+
+    it("accepts an IMS whose API URL equals the instance API URL in another spelling", async () => {
+        backendImsUsers.get("imsuser-good").ims = ims("ims-good", {
+            "gitlab-url": GOOD_HOST,
+            "gitlab-api-url": "HTTPS://GITLAB.example.org/api/v4/",
+        });
+        const result = await controller.getIMSToken("imsuser-good", "ims-good");
+        assert.equal(result.token, "victim-token");
+    });
+
+    it("refuses the token for another IMS than the one of the IMSUser", async () => {
+        const result = await controller.getIMSToken("imsuser-good", "ims-other");
+        assert.equal(result.token, null);
+        assert.match(result.message, /does not belong/);
+    });
+
+    it("refuses the token if the IMS has a foreign API URL (I1)", async () => {
+        const result = await controller.getIMSToken("imsuser-evil-api", "ims-evil");
+        assert.equal(result.token, null);
+        assert.match(result.message, /does not match/);
+    });
+
+    it("refuses the token if the IMS has another web URL than the instance", async () => {
+        backendImsUsers.get("imsuser-good").ims = ims("ims-good", { "gitlab-url": "https://attacker.example.com" });
+        const result = await controller.getIMSToken("imsuser-good", "ims-good");
+        assert.equal(result.token, null);
+    });
+
+    it("fails closed if the backend cannot load the IMSUser", async () => {
+        backendImsUsers.delete("imsuser-good");
+        const result = await controller.getIMSToken("imsuser-good", "ims-good");
+        assert.equal(result.token, null);
+        assert.equal(result.isImsUserKnown, true);
+    });
+
+    it("does not use the fallback login data for a foreign API URL", async () => {
+        // Second (PAT) instance of the same user; the linked login data cannot provide a token
+        const second = instance("inst-second", { baseUrl: GOOD_HOST });
+        instances.push(second);
+        const secondLoginData = loginData("ld-second", second, "user-victim", {
+            gitlab_id: "7",
+            token: "second-token",
+        });
+        secondLoginData["_instanceId"] = second.id;
+        allLoginData.push(secondLoginData);
+        allLoginData[0].state = LoginState.BLOCKED;
+
+        const good = await controller.getIMSToken("imsuser-good", "ims-good");
+        assert.equal(good.token, "second-token");
+
+        const evil = await controller.getIMSToken("imsuser-evil-api", "ims-evil");
+        assert.equal(evil.token, null);
+    });
+
+    it("does not link IMSUsers of an IMS with a foreign API URL", async () => {
+        assert.equal(await findingService.findLoginDataForImsUser("imsuser-evil-api"), null);
+        assert.equal((await findingService.findLoginDataForImsUser("imsuser-good"))?.id, "ld-victim");
+    });
+
+    it("login-side search ignores IMSs with a foreign API URL", async () => {
+        const result = await findingService.findImsUserIdsForLoginData(allLoginData[0]);
+        assert.deepEqual(result.imsUserIds, ["imsuser-good"]);
+        assert.deepEqual(result.imsIdsWithoutImsUsers, []);
+    });
+});

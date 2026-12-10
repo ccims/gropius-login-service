@@ -13,7 +13,13 @@ import { checkType } from "../../util/checkType.js";
 import type { Schema } from "jtd";
 import { Context } from "../../util/Context.js";
 import { OAuthSyncTokenService, oauthActiveLoginDataFromTokenResponse } from "../oauth-sync-token.service.js";
-import { checkAndExtendGithubConfig, githubImsFilterSchema, resolveGithubUrls, toGithubId } from "./github-config.js";
+import {
+    checkAndExtendGithubConfig,
+    githubImsFilterSchema,
+    githubImsUrlConstraints,
+    resolveGithubUrls,
+    toGithubId,
+} from "./github-config.js";
 import { checkScopes } from "../oauth-scopes.js";
 
 /**
@@ -156,6 +162,10 @@ export class GithubStrategyService extends StrategyUsingPassport {
             displayName: loginData.data["displayName"],
             email: loginData.data["email"],
         };
+    }
+
+    override getImsUrlConstraintsForStrategyInstance(instance: StrategyInstance): Record<string, string> {
+        return githubImsUrlConstraints(instance.instanceConfig);
     }
 
     override getLoginDataDataForImsUserTemplatedFields(imsUser: object): object | Promise<object> {

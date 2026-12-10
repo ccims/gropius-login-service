@@ -11,6 +11,14 @@ import { Strategy } from "../strategies/Strategy.js";
 import { jsonFieldArrayToObject, objectToJsonFieldArray } from "../util/JSONField.js";
 import { BackendUserService } from "./backend-user.service.js";
 import { deepEqual } from "fast-equals";
+import { parse } from "graphql";
+import type { TypedDocumentNode } from "@graphql-typed-document-node/core";
+import type {
+    ImsFilterInput,
+    ImsUserFilterInput,
+    ImsUserWithDetailFragment,
+} from "../model/graphql/generated/graphql.js";
+import { imsUrlsMatch } from "../util/forge-urls.js";
 
 /**
  * Fields that are not compared on the templated fields of the ims bust instead on the fields of the ims directly
@@ -32,13 +40,37 @@ const getImsUserDetailsQuery = graphql(`
     }
 `);
 
-const getImsUsersByTemplatedFieldValuesQuery = graphql(`
-    query getImsUsersByTemplatedFieldValues($imsFilterInput: IMSFilterInput!, $userFilterInput: IMSUserFilterInput!) {
+/**
+ * Like the generated `getImsUsersByTemplatedFieldValues`, but also loads the templated fields of the IMSs,
+ * which are needed for the URL checks ({@link Strategy.getImsUrlConstraintsForStrategyInstance}) that
+ * cannot be expressed as an `IMSFilterInput`. Typed by hand, as it is not part of the generated client.
+ */
+const getImsUsersAndImsFieldsByTemplatedFieldValuesQuery: TypedDocumentNode<
+    {
+        imss: {
+            nodes: {
+                id: string;
+                templatedFields: { name: string; value?: any }[];
+                users: { nodes: { id: string }[] };
+            }[];
+        };
+    },
+    { imsFilterInput: ImsFilterInput; userFilterInput: ImsUserFilterInput }
+> = parse(`
+    query getImsUsersAndImsFieldsByTemplatedFieldValues(
+        $imsFilterInput: IMSFilterInput!
+        $userFilterInput: IMSUserFilterInput!
+    ) {
         imss(filter: $imsFilterInput) {
             __typename
             nodes {
                 __typename
                 id
+                templatedFields {
+                    __typename
+                    name
+                    value
+                }
                 users(filter: $userFilterInput) {
                     __typename
                     nodes {
@@ -50,6 +82,11 @@ const getImsUsersByTemplatedFieldValuesQuery = graphql(`
         }
     }
 `);
+
+/**
+ * An IMSUser as loaded from the backend, including its IMS
+ */
+export type ImsUserWithDetail = ImsUserWithDetailFragment;
 
 const createNewImsUserInImsMutation = graphql(`
     mutation createNewImsUserInIms($input: CreateIMSUserInput!) {
@@ -170,7 +207,57 @@ export class ImsUserFindingService {
         if (!this.checkFieldsDirectly(imsTemplatedValues, requiredTemplatedValues)) {
             return false;
         }
+        if (!this.checkImsUrls(strategy, instance, imsTemplatedValues)) {
+            return false;
+        }
         return true;
+    }
+
+    /**
+     * Checks the URL fields of an IMS (`<type>-api-url`) against the URLs the strategy instance uses,
+     * see {@link Strategy.getImsUrlConstraintsForStrategyInstance}. Fails closed if the instance config is broken.
+     */
+    private checkImsUrls(strategy: Strategy, instance: StrategyInstance, imsTemplatedValues: object): boolean {
+        try {
+            return imsUrlsMatch(imsTemplatedValues, strategy.getImsUrlConstraintsForStrategyInstance(instance));
+        } catch (err: any) {
+            this.logger.warn(
+                `Could not resolve the URLs of strategy instance ${instance.id}, not matching it: ` +
+                    (err?.message ?? err),
+            );
+            return false;
+        }
+    }
+
+    /**
+     * Checks whether the given strategy instance is responsible for the given IMS
+     * (IMS filter, template names and URL constraints).
+     *
+     * @param instance The strategy instance
+     * @param ims The IMS as loaded with {@link loadImsUserDetail}
+     * @returns `true` iff the instance matches the IMS
+     */
+    async doesInstanceMatchIms(instance: StrategyInstance, ims: ImsUserWithDetail["ims"]): Promise<boolean> {
+        const strategy = this.strategiesService.getStrategyByName(instance.type);
+        if (!strategy?.canSync) {
+            return false;
+        }
+        return this.checkIfInstanceMatches(strategy, instance, ims, jsonFieldArrayToObject(ims.templatedFields));
+    }
+
+    /**
+     * Loads an IMSUser with its IMS from the backend.
+     *
+     * @param imsUserId The neo4j id of the IMSUser
+     * @returns The IMSUser
+     * @throws If the id is not the id of an IMSUser
+     */
+    async loadImsUserDetail(imsUserId: string): Promise<ImsUserWithDetail> {
+        const imsUserWithDetail = (await this.graphqlService.request(getImsUserDetailsQuery, { imsUserId })).node;
+        if (imsUserWithDetail?.__typename != "IMSUser") {
+            throw new Error("id is not a ims user id");
+        }
+        return imsUserWithDetail;
     }
 
     /**
@@ -306,15 +393,14 @@ export class ImsUserFindingService {
      * Finds all login data (over all matching strategy instances) that belong to the given IMSUser.
      *
      * @param imsUserId The neo4j id of the IMSUser
+     * @param preloaded The IMSUser if already loaded with {@link loadImsUserDetail}
      * @returns The candidates, unordered. Instances for which the lookup failed are skipped (and logged).
      */
     async findLoginDataCandidatesForImsUser(
         imsUserId: string,
+        preloaded?: ImsUserWithDetail,
     ): Promise<{ loginData: UserLoginData; instance: StrategyInstance; strategy: Strategy }[]> {
-        const imsUserWithDetail = (await this.graphqlService.request(getImsUserDetailsQuery, { imsUserId })).node;
-        if (imsUserWithDetail?.__typename != "IMSUser") {
-            throw new Error("id is not a ims user id");
-        }
+        const imsUserWithDetail = preloaded ?? (await this.loadImsUserDetail(imsUserId));
 
         const ims = imsUserWithDetail.ims;
         const imsTemplatedValues = jsonFieldArrayToObject(ims.templatedFields);
@@ -472,7 +558,7 @@ export class ImsUserFindingService {
             Object.keys(requiredUserTemplatedFields).length > 0 ? { id: directUserValues["id"] } : directUserValues,
         );
 
-        const matchingImsUsers = await this.graphqlService.request(getImsUsersByTemplatedFieldValuesQuery, {
+        const result = await this.graphqlService.request(getImsUsersAndImsFieldsByTemplatedFieldValuesQuery, {
             imsFilterInput: {
                 ...directRequiredIms,
                 templatedFields: objectToJsonFieldArray(requiredImsTemplatedValues),
@@ -484,12 +570,15 @@ export class ImsUserFindingService {
             },
         });
 
-        this.logger.debug("Retrieved matching imss and ims users:", matchingImsUsers);
+        // The API URL of an IMS must not differ from the one of the instance (cannot be expressed as filter)
+        const matchingImss = result.imss.nodes.filter((ims) =>
+            this.checkImsUrls(strategy, strategyInstance, jsonFieldArrayToObject(ims.templatedFields ?? [])),
+        );
+
+        this.logger.debug("Retrieved matching imss and ims users:", matchingImss);
         return {
-            imsUserIds: matchingImsUsers.imss.nodes.flatMap((ims) => ims.users.nodes.map((user) => user.id)),
-            imsIdsWithoutImsUsers: matchingImsUsers.imss.nodes
-                .filter((ims) => ims.users.nodes.length == 0)
-                .map((ims) => ims.id),
+            imsUserIds: matchingImss.flatMap((ims) => ims.users.nodes.map((user) => user.id)),
+            imsIdsWithoutImsUsers: matchingImss.filter((ims) => ims.users.nodes.length == 0).map((ims) => ims.id),
         };
     }
 

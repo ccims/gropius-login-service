@@ -153,7 +153,8 @@ export class JiraTokenDatacenterStrategyService extends Strategy {
         req: any,
         res: any,
     ): Promise<PerformAuthResult> {
-        const token = req.query["token"];
+        // Submitted as form field (POST body) by the login frontend; never read from the URL (logs, history)
+        const token = req.body?.["token"];
 
         const userLoginData = await this.getUserData(token, strategyInstance);
         if (userLoginData == null) {

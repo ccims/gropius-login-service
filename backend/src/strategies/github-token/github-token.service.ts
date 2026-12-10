@@ -10,6 +10,7 @@ import { Context } from "../../util/Context.js";
 import {
     checkAndExtendGithubConfig,
     githubImsFilterSchema,
+    githubImsUrlConstraints,
     resolveGithubUrls,
     toGithubId,
 } from "../github/github-config.js";
@@ -97,6 +98,10 @@ export class GithubTokenStrategyService extends Strategy {
         };
     }
 
+    override getImsUrlConstraintsForStrategyInstance(instance: StrategyInstance): Record<string, string> {
+        return githubImsUrlConstraints(instance.instanceConfig);
+    }
+
     override getLoginDataDataForImsUserTemplatedFields(imsUser: object): object | Promise<object> {
         return {
             github_id: toGithubId(imsUser["github_id"]),
@@ -175,7 +180,8 @@ export class GithubTokenStrategyService extends Strategy {
         req: any,
         res: any,
     ): Promise<PerformAuthResult> {
-        const token = req.query["token"];
+        // Submitted as form field (POST body) by the login frontend; never read from the URL (logs, history)
+        const token = req.body?.["token"];
 
         const userLoginData = await this.getUserData(token, strategyInstance);
         if (userLoginData == null) {
