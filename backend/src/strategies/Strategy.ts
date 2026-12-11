@@ -290,36 +290,15 @@ export abstract class Strategy {
      *
      * @param loginData The login data for which the templated field values should be returned,
      * representing a login of the user using a strategy instance
-     * @param imsUserTemplateFields If known, the names of the templated fields of the IMSUser template of the IMS
-     * the values are for (e.g. when creating an IMSUser); strategies whose IMSUsers are identified differently
-     * depending on the IMS template use them to choose the fields. `undefined`/`null`: not known.
      * @returns An object which, if it matches the templated fields of an IMSUser,
      * the given loginData is the matching login for that IMSUser
      * Null if the strategy does not sync
      */
-    getImsUserTemplatedValuesForLoginData(
-        loginData: UserLoginData,
-        imsUserTemplateFields?: string[] | null,
-    ): object | null | Promise<object | null> {
+    getImsUserTemplatedValuesForLoginData(loginData: UserLoginData): object | null | Promise<object | null> {
         if (this.canSync) {
             return loginData.data;
         }
         return null;
-    }
-
-    /**
-     * All alternative IMSUser templated values (see {@link getImsUserTemplatedValuesForLoginData}) that identify
-     * the IMSUsers of the login data; an IMSUser matching any of them belongs to the login data.
-     * Used to search IMSUsers on all matching IMSs at once (IMS templates may identify users by different fields).
-     *
-     * Default: the single object of {@link getImsUserTemplatedValuesForLoginData}.
-     *
-     * @param loginData The login data
-     * @returns The alternatives, null if the strategy does not sync
-     */
-    async getImsUserTemplatedValueAlternativesForLoginData(loginData: UserLoginData): Promise<object[] | null> {
-        const values = await this.getImsUserTemplatedValuesForLoginData(loginData);
-        return values ? [values] : null;
     }
 
     /**
@@ -352,12 +331,9 @@ export abstract class Strategy {
      *
      * @param imsUserTemplatedFields Templated fields and values as well as the fields
      * `id`, `username`, `displayName` and `email` of the IMSUser.
-     * @returns An object, that the `.data` field of a login data needs to match,
-     * or several alternative objects (a login data matching any of them matches).
+     * @returns An object, that the `.data` field of a login data needs to match.
      */
-    getLoginDataDataForImsUserTemplatedFields(
-        imsUserTemplatedFields: object,
-    ): object | object[] | null | Promise<object | object[] | null> {
+    getLoginDataDataForImsUserTemplatedFields(imsUserTemplatedFields: object): object | null | Promise<object | null> {
         if (this.canSync) {
             return imsUserTemplatedFields;
         }

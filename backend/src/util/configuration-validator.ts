@@ -86,17 +86,6 @@ export const validationSchema = Joi.object({
             then: Joi.optional().allow(""),
             otherwise: Joi.required(),
         }),
-    // Read-only key for GitLab tokens stored by the former iPraktikum gitlab-token strategy (`encryptedToken`);
-    // only needed while such login data exists, they are re-encrypted with GROPIUS_LOGIN_DATA_ENCRYPTION_KEY on use
-    GROPIUS_GITLAB_TOKEN_ENCRYPTION_KEY: Joi.string()
-        .custom((value: string) => {
-            if (Buffer.from(value.trim(), "base64").length !== 32) {
-                throw new Error("must be a base64 encoded 32 byte key");
-            }
-            return value.trim();
-        }, "base64 encoded 32 byte key")
-        .optional()
-        .allow(""),
     GROPIUS_IMS_TOKEN_REFRESH_SKEW_MS: Joi.number()
         .min(0)
         .default(5 * 60 * 1000),
