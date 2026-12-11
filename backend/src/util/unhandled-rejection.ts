@@ -16,8 +16,9 @@ interface RejectionSource {
  * (`RelationLoader.setPromise`). If loading a lazy relation fails, the caller awaiting it gets the error
  * (and handles it, e.g. as a 500), but the derived promise rejects unhandled, which makes Node exit.
  * Loading a login data whose encrypted values cannot be decrypted (wrong or changed
- * `GROPIUS_LOGIN_DATA_ENCRYPTION_KEY`, damaged value) fails this way, e.g. `await imsUser.loginData`
- * in the sync token handout: one such row took the whole login service down on every request.
+ * `GROPIUS_LOGIN_DATA_ENCRYPTION_KEY`, damaged value) fails this way, e.g. `await imsUser.loginData`,
+ * which the sync token handout used: one such row took the whole login service down on every request.
+ * The handout now loads the login data with an explicit query; this listener stays as a safety net.
  *
  * @param logger Where to log the rejections
  * @param source The process (only replaced in tests)

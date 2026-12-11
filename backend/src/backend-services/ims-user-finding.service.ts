@@ -108,6 +108,16 @@ const getImsSyncOthersConsentQuery: TypedDocumentNode<
  */
 export type ImsUserWithDetail = ImsUserWithDetailFragment;
 
+/**
+ * The backend knows no IMSUser with the requested id (as opposed to the backend not answering).
+ */
+export class NotAnImsUserError extends Error {
+    constructor() {
+        super("id is not a ims user id");
+        this.name = "NotAnImsUserError";
+    }
+}
+
 const createNewImsUserInImsMutation = graphql(`
     mutation createNewImsUserInIms($input: CreateIMSUserInput!) {
         createIMSUser(input: $input) {
@@ -288,12 +298,13 @@ export class ImsUserFindingService {
      *
      * @param imsUserId The neo4j id of the IMSUser
      * @returns The IMSUser
-     * @throws If the id is not the id of an IMSUser
+     * @throws {NotAnImsUserError} If the backend knows no IMSUser with this id
+     * @throws If the backend cannot be asked
      */
     async loadImsUserDetail(imsUserId: string): Promise<ImsUserWithDetail> {
         const imsUserWithDetail = (await this.graphqlService.request(getImsUserDetailsQuery, { imsUserId })).node;
         if (imsUserWithDetail?.__typename != "IMSUser") {
-            throw new Error("id is not a ims user id");
+            throw new NotAnImsUserError();
         }
         return imsUserWithDetail;
     }
