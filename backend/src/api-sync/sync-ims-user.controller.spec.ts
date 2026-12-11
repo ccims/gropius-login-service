@@ -3,6 +3,7 @@ import "../model/model.module.js";
 import { beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { HttpException } from "@nestjs/common";
+import { createCipheriv, randomBytes } from "node:crypto";
 import { SyncImsUserController } from "./sync-ims-user.controller.js";
 import { ImsUserFindingService } from "../backend-services/ims-user-finding.service.js";
 import { StrategiesService } from "../model/services/strategies.service.js";
@@ -53,7 +54,8 @@ describe("SyncImsUserController.getIMSToken", () => {
     let allLoginData: UserLoginData[];
     /** IMSUser links of the login service: the login data, an Error (cannot be loaded), or null (no login data) */
     let imsUserLinks: Map<string, UserLoginData | Error | null>;
-    let backendImsUsers: Map<string, { ims: FakeIms; gitlabId: string }>;
+    /** `fields`: templated fields of the IMSUser, default `gitlab_id` = `gitlabId` */
+    let backendImsUsers: Map<string, { ims: FakeIms; gitlabId: string; fields?: { name: string; value: any }[] }>;
     let backendDown: boolean;
     /** `${imsId}|${gropiusUserId}` of the users in `IMS.syncOthersAllowedBy`; `null`: backend fails */
     let syncOthersConsents: Set<string> | null;
@@ -120,7 +122,7 @@ describe("SyncImsUserController.getIMSToken", () => {
                             id: variables.imsUserId,
                             username: "victim",
                             displayName: "Victim",
-                            templatedFields: [{ name: "gitlab_id", value: user.gitlabId }],
+                            templatedFields: user.fields ?? [{ name: "gitlab_id", value: user.gitlabId }],
                             ims: { ...user.ims, name: "IMS", description: "", template: { id: "t", name: "GitLab" } },
                         },
                     };
@@ -198,6 +200,53 @@ describe("SyncImsUserController.getIMSToken", () => {
                     return true;
                 },
             );
+        }
+    });
+
+    it("hands out a legacy iPraktikum token for an IMSUser with gitlab-user-id (upstream login data)", async () => {
+        const legacyKey = randomBytes(32);
+        const iv = randomBytes(12);
+        const cipher = createCipheriv("aes-256-gcm", legacyKey, iv);
+        const ciphertext = Buffer.concat([cipher.update("bot-token", "utf8"), cipher.final()]);
+        const sealed = ["v1", iv, cipher.getAuthTag(), ciphertext].map((v) => v.toString("base64")).join(":");
+        const legacyInstance = new StrategyInstance("gitlab-token");
+        legacyInstance.id = "inst-ipr";
+        // stored by the upstream strategy: only the filter, no baseUrl
+        legacyInstance.instanceConfig = { imsTemplatedFieldsFilter: { "gitlab-url": GOOD_HOST } };
+        legacyInstance.isSyncActive = true;
+        instances.push(legacyInstance);
+        const botLoginData = loginData("ld-bot", legacyInstance, "user-bot", {
+            gitlabUserId: 42,
+            username: "bot",
+            encryptedToken: sealed,
+        });
+        botLoginData["_instanceId"] = legacyInstance.id;
+        allLoginData.push(botLoginData);
+        backendImsUsers.set("imsuser-bot", {
+            ims: ims("ims-ipr", { "gitlab-url": GOOD_HOST }),
+            gitlabId: undefined,
+            fields: [{ name: "gitlab-user-id", value: 42 }],
+        });
+        imsUserLinks.set("imsuser-bot", botLoginData);
+        syncOthersConsents.add("ims-ipr|gropius-user-bot");
+        const previousKey = process.env.GROPIUS_GITLAB_TOKEN_ENCRYPTION_KEY;
+        process.env.GROPIUS_GITLAB_TOKEN_ENCRYPTION_KEY = legacyKey.toString("base64");
+        try {
+            const result = await controller.getIMSToken("imsuser-bot", "ims-ipr");
+            assert.equal(result.token, "bot-token");
+            assert.equal(result.type, "PAT");
+            // the IMSUser finds its login data by the numeric id (legacy key gitlabUserId)
+            const found = await findingService.findLoginDataForImsUser("imsuser-bot");
+            assert.equal(found?.id, "ld-bot");
+            // consent is still required
+            syncOthersConsents.delete("ims-ipr|gropius-user-bot");
+            assert.equal((await controller.getIMSToken("imsuser-bot", "ims-ipr")).token, null);
+        } finally {
+            if (previousKey === undefined) {
+                delete process.env.GROPIUS_GITLAB_TOKEN_ENCRYPTION_KEY;
+            } else {
+                process.env.GROPIUS_GITLAB_TOKEN_ENCRYPTION_KEY = previousKey;
+            }
         }
     });
 

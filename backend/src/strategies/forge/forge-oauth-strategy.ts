@@ -155,7 +155,9 @@ export abstract class ForgeOAuthStrategy extends StrategyUsingPassport {
     ) {
         try {
             const urls = this.resolveUrls(strategyInstance);
-            const user = await fetchForgeUser(this.descriptor, urls.userProfileUrl, `Bearer ${accessToken}`);
+            const user = await fetchForgeUser(this.descriptor, urls.userProfileUrl, {
+                Authorization: `Bearer ${accessToken}`,
+            });
             if (!user) {
                 return done(null, false, {
                     message: `Could not load user profile from ${this.descriptor.displayName}`,

@@ -11,6 +11,7 @@ import {
     checkAndExtendForgeConfig,
     fetchForgeUser,
     type ForgeDescriptor,
+    type ForgeUser,
     forgeImsFilterSchema,
     forgeImsUrlConstraints,
     resolveForgeUrls,
@@ -130,39 +131,62 @@ export abstract class ForgeTokenStrategy extends Strategy {
     }
 
     /**
-     * Validates the token and returns the login data for it
+     * The (normalized, string) forge user id of login data
+     *
+     * @param loginDataData The `data` of the login data
+     * @returns The user id, undefined if unknown
+     */
+    protected getForgeUserId(loginDataData: object | null | undefined): string | undefined {
+        return toForgeId(loginDataData?.[this.descriptor.idField]);
+    }
+
+    /**
+     * Builds the login data data for a validated token. Strategies may add keys.
+     *
+     * @param user The user the token belongs to
+     * @param token The token
+     * @returns The login data data
+     */
+    protected buildLoginDataData(user: ForgeUser, token: string): Record<string, any> {
+        return {
+            [this.descriptor.idField]: user.id,
+            username: user.username,
+            displayName: user.displayName,
+            email: user.email,
+            token,
+        };
+    }
+
+    /**
+     * Validates the token and returns the login data for it.
+     * Fails safe: an unreachable instance, a redirect or an unusable answer never yields login data.
      *
      * @param token The personal access token
      * @param strategyInstance The strategy instance (defines the URL of the instance)
-     * @returns The login data data, or null if the token is invalid
+     * @returns The login data data, or null if the token is invalid or could not be validated
      */
     private async getUserData(token: string, strategyInstance: StrategyInstance): Promise<Record<string, any> | null> {
         if (typeof token !== "string" || token.trim().length == 0) {
             return null;
         }
         const trimmedToken = token.trim();
-        const { apiUrl } = resolveForgeUrls(this.descriptor, strategyInstance.instanceConfig);
-        let user;
+        let apiUrl: string;
+        let user: ForgeUser | null;
         try {
-            user = await fetchForgeUser(
-                this.descriptor,
-                `${apiUrl}/user`,
-                this.descriptor.patAuthorizationHeader(trimmedToken),
-            );
+            apiUrl = resolveForgeUrls(this.descriptor, strategyInstance.instanceConfig).apiUrl;
+            // the token is sent in a request header: never follow redirects (it could be forwarded to another host)
+            user = await fetchForgeUser(this.descriptor, `${apiUrl}/user`, this.descriptor.patHeaders(trimmedToken), {
+                rejectRedirects: true,
+                timeoutMs: 15 * 1000,
+            });
         } catch (err: any) {
-            this.forgeLogger.warn(`Could not validate token at ${apiUrl}/user: ${err?.message ?? err}`);
+            this.forgeLogger.warn(`Could not validate token at ${apiUrl ?? "?"}/user: ${err?.message ?? err}`);
             return null;
         }
         if (!user) {
             return null;
         }
-        return {
-            [this.descriptor.idField]: user.id,
-            username: user.username,
-            displayName: user.displayName,
-            email: user.email,
-            token: trimmedToken,
-        };
+        return this.buildLoginDataData(user, trimmedToken);
     }
 
     override async performAuth(
@@ -190,16 +214,32 @@ export abstract class ForgeTokenStrategy extends Strategy {
         };
     }
 
+    /**
+     * Merges the login data data of a validated new token into the stored login data data (`update-token`)
+     *
+     * @param current The stored login data data
+     * @param fresh The login data data of the new token
+     * @returns The new login data data
+     */
+    protected mergeUpdatedLoginDataData(current: object, fresh: Record<string, any>): Record<string, any> {
+        return { ...current, ...fresh };
+    }
+
     override async handleAction(loginData: UserLoginData, name: string, data: Record<string, any>): Promise<void> {
         if (name === "update-token") {
             const userLoginData = await this.getUserData(data["token"], await loginData.strategyInstance);
             if (userLoginData == null) {
                 throw new HttpException("Token invalid", HttpStatus.BAD_REQUEST);
             }
-            if (loginData.data[this.descriptor.idField] !== userLoginData[this.descriptor.idField]) {
-                throw new HttpException("Token does not match the user", HttpStatus.BAD_REQUEST);
+            const currentId = this.getForgeUserId(loginData.data);
+            if (!currentId || currentId !== this.getForgeUserId(userLoginData)) {
+                throw new HttpException(
+                    `Token does not match the user (it belongs to another ${this.descriptor.productName} account)`,
+                    HttpStatus.BAD_REQUEST,
+                );
             }
-            loginData.data["token"] = userLoginData.token;
+            // new object: TypeORM only writes (and encrypts) changed jsonb values
+            loginData.data = this.mergeUpdatedLoginDataData(loginData.data, userLoginData);
             await this.loginDataService.save(loginData);
         } else {
             throw new HttpException("Unknown action", HttpStatus.BAD_REQUEST);

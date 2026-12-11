@@ -31,6 +31,9 @@ export function normalizeBaseUrl(url: string, name = "url"): string {
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
         throw new Error(`${name} must be a http(s) URL: ${url}`);
     }
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+        throw new Error(`${name} must not contain credentials, a query or a fragment: ${url}`);
+    }
     return trimmed;
 }
 
