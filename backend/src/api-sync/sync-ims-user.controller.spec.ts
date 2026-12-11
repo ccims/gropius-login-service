@@ -51,8 +51,10 @@ function ims(id: string, fields: Record<string, string>): FakeIms {
 describe("SyncImsUserController.getIMSToken", () => {
     let instances: StrategyInstance[];
     let allLoginData: UserLoginData[];
-    let imsUserLinks: Map<string, UserLoginData>;
+    /** IMSUser links of the login service: the login data, an Error (cannot be loaded), or null (no login data) */
+    let imsUserLinks: Map<string, UserLoginData | Error | null>;
     let backendImsUsers: Map<string, { ims: FakeIms; gitlabId: string }>;
+    let backendDown: boolean;
     /** `${imsId}|${gropiusUserId}` of the users in `IMS.syncOthersAllowedBy`; `null`: backend fails */
     let syncOthersConsents: Set<string> | null;
     let consentQueries: number;
@@ -74,21 +76,40 @@ describe("SyncImsUserController.getIMSToken", () => {
         } as any;
         new GitlabTokenStrategyService(strategiesService, strategyInstanceService, loginDataService);
 
+        // an Error stands for a login data that cannot be loaded (e.g. not decryptable)
+        const loadLinkedLoginData = async (neo4jId: string) => {
+            const linked = imsUserLinks.get(neo4jId) ?? null;
+            if (linked instanceof Error) {
+                throw linked;
+            }
+            return linked;
+        };
         const imsUserService = {
             findOneBy: async ({ neo4jId }) => {
-                const linked = imsUserLinks.get(neo4jId);
-                if (!linked) {
+                if (!imsUserLinks.has(neo4jId)) {
                     return null;
                 }
-                // an Error stands for a login data that cannot be loaded (e.g. not decryptable)
-                const loaded = linked instanceof Error ? Promise.reject(linked) : Promise.resolve(linked);
-                return { neo4jId, loginData: loaded };
+                const row = { neo4jId };
+                // like TypeORM's lazy relation loader (RelationLoader.setPromise): a derived promise without a
+                // rejection handler, so a failed load is also an unhandled rejection
+                Object.defineProperty(row, "loginData", {
+                    get: () => {
+                        const loading = loadLinkedLoginData(neo4jId);
+                        loading.then(() => undefined);
+                        return loading;
+                    },
+                });
+                return row;
             },
+            findLoginDataOfImsUser: loadLinkedLoginData,
         } as any;
         const graphqlService = {
             request: async (document: any, variables: any) => {
                 const name = document.definitions.find((d) => d.kind == "OperationDefinition")?.name?.value;
                 if (name == "getImsUserDetails") {
+                    if (backendDown) {
+                        throw new Error("backend down");
+                    }
                     const user = backendImsUsers.get(variables.imsUserId);
                     if (!user) {
                         return { node: null };
@@ -150,6 +171,7 @@ describe("SyncImsUserController.getIMSToken", () => {
         ]);
         syncOthersConsents = new Set(["ims-good|gropius-user-victim", "ims-evil|gropius-user-victim"]);
         consentQueries = 0;
+        backendDown = false;
         backendImsUsers = new Map([
             ["imsuser-good", { ims: ims("ims-good", { "gitlab-url": GOOD_HOST }), gitlabId: "7" }],
             [
@@ -214,11 +236,78 @@ describe("SyncImsUserController.getIMSToken", () => {
     });
 
     it("fails closed without throwing if the login data cannot be loaded (e.g. not decryptable)", async () => {
-        imsUserLinks.set("imsuser-good", new Error('Could not decrypt login data field "token"') as any);
+        imsUserLinks.set("imsuser-good", new Error('Could not decrypt login data field "token"'));
         const result = await controller.getIMSToken("imsuser-good", "ims-good");
         assert.equal(result.token, null);
         assert.equal(result.isImsUserKnown, true);
         assert.match(result.message, /Could not load the login data/);
+    });
+
+    it("logs a failed login data load once, without an unhandled rejection (L-1)", async () => {
+        imsUserLinks.set("imsuser-good", new Error('Could not decrypt login data field "token"'));
+        const unhandled: unknown[] = [];
+        const onUnhandled = (reason: unknown) => unhandled.push(reason);
+        process.on("unhandledRejection", onUnhandled);
+        const warnings: unknown[][] = [];
+        (controller as any).logger = { warn: (...args: unknown[]) => warnings.push(args) };
+        try {
+            const result = await controller.getIMSToken("imsuser-good", "ims-good");
+            await new Promise((resolve) => setImmediate(resolve));
+            await new Promise((resolve) => setImmediate(resolve));
+            assert.equal(result.token, null);
+            assert.match(result.message, /Could not load the login data/);
+            assert.deepEqual(unhandled, []);
+            assert.equal(warnings.length, 1);
+            assert.deepEqual(warnings[0], [
+                'Could not load the login data of ims user imsuser-good: Could not decrypt login data field "token"',
+            ]);
+        } finally {
+            process.off("unhandledRejection", onUnhandled);
+        }
+    });
+
+    describe("IMSUser without login data (L-2)", () => {
+        beforeEach(() => {
+            // e.g. created by the import of api-sync: known to the backend, not linked in the login service
+            backendImsUsers.set("imsuser-imported", {
+                ims: ims("ims-good", { "gitlab-url": GOOD_HOST }),
+                gitlabId: "9",
+            });
+        });
+
+        it("says that the IMSUser is not linked, not that the id is unknown", async () => {
+            const result = await controller.getIMSToken("imsuser-imported", "ims-good");
+            assert.equal(result.token, null);
+            assert.equal(result.isImsUserKnown, false);
+            assert.match(result.message, /^The ims user is not linked to any login data/);
+        });
+
+        it("says so as well for a link without login data", async () => {
+            imsUserLinks.set("imsuser-good", null);
+            const result = await controller.getIMSToken("imsuser-good", "ims-good");
+            assert.equal(result.token, null);
+            assert.equal(result.isImsUserKnown, false);
+            assert.match(result.message, /^The ims user is not linked to any login data/);
+        });
+
+        it("reports an IMSUser of another IMS as such", async () => {
+            const result = await controller.getIMSToken("imsuser-imported", "ims-other");
+            assert.equal(result.token, null);
+            assert.equal(result.message, "The ims user does not belong to the given IMS");
+        });
+
+        it("keeps the unknown-id answer for ids that are not IMSUsers", async () => {
+            const result = await controller.getIMSToken("no-such-id", "ims-good");
+            assert.deepEqual(result, { token: null, isImsUserKnown: false, message: "No ims user known for this id" });
+        });
+
+        it("does not claim an unknown id if the backend cannot be asked", async () => {
+            backendDown = true;
+            const result = await controller.getIMSToken("imsuser-imported", "ims-good");
+            assert.equal(result.token, null);
+            assert.equal(result.isImsUserKnown, false);
+            assert.match(result.message, /could not check the id/);
+        });
     });
 
     it("fails closed if the backend cannot load the IMSUser", async () => {

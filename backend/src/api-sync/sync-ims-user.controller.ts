@@ -1,6 +1,10 @@
 import { Body, Controller, Get, HttpException, HttpStatus, Logger, Param, Put, Query, UseGuards } from "@nestjs/common";
 import { SkipThrottle } from "@nestjs/throttler";
-import { ImsUserFindingService, type ImsUserWithDetail } from "../backend-services/ims-user-finding.service.js";
+import {
+    ImsUserFindingService,
+    NotAnImsUserError,
+    type ImsUserWithDetail,
+} from "../backend-services/ims-user-finding.service.js";
 import { DefaultReturn } from "../util/default-return.dto.js";
 import { UserLoginDataImsUser } from "../model/postgres/UserLoginDataImsUser.entity.js";
 import { UserLoginDataImsUserService } from "../model/services/user-login-data-ims-user.js";
@@ -19,6 +23,13 @@ import {
 import { OpenApiTag } from "../util/openapi-tag.js";
 import { LinkImsUsersInputDto } from "./dto/link-ims-users-input.dto.js";
 import { LoginState, UserLoginData } from "../model/postgres/UserLoginData.entity.js";
+
+/**
+ * Reason for an IMSUser that exists in Gropius but is not linked to any login data of the login service.
+ */
+const NOT_LINKED_MESSAGE =
+    "The ims user is not linked to any login data " +
+    "(link its IMS account to a Gropius user in the login service, e.g. as sync account)";
 
 @Controller()
 @UseGuards(CheckSyncSecretGuard)
@@ -72,11 +83,7 @@ export class SyncImsUserController {
             throw new HttpException("Could not load ims user by id; Check the id syntax", HttpStatus.BAD_REQUEST);
         }
         if (!imsUser) {
-            return {
-                token: null,
-                isImsUserKnown: false,
-                message: "No ims user known for this id",
-            };
+            return this.getResultForUnlinkedImsUser(imsUserId, imsId.trim());
         }
 
         // The token must only be handed out for the IMS the IMSUser belongs to,
@@ -103,9 +110,11 @@ export class SyncImsUserController {
             };
         }
 
-        let loginData: UserLoginData;
+        let loginData: UserLoginData | null;
         try {
-            loginData = await imsUser.loginData;
+            // Explicit query, not the lazy relation `imsUser.loginData`: a failure of the lazy loader is also reported
+            // as an unhandled rejection (with a stack trace) on every request
+            loginData = await this.imsUserService.findLoginDataOfImsUser(imsUserId);
         } catch (err: any) {
             // e.g. values that cannot be decrypted (wrong GROPIUS_LOGIN_DATA_ENCRYPTION_KEY): fail closed with a reason
             this.logger.warn(`Could not load the login data of ims user ${imsUserId}: ${err?.message ?? err}`);
@@ -114,6 +123,9 @@ export class SyncImsUserController {
                 isImsUserKnown: true,
                 message: "Could not load the login data of the ims user",
             };
+        }
+        if (!loginData) {
+            return { token: null, isImsUserKnown: false, message: NOT_LINKED_MESSAGE };
         }
         const consentCache = new Map<string, Promise<string | undefined>>();
         const primary = await this.getSyncDataIfAllowed(loginData, imsUserDetail.ims, consentCache);
@@ -134,6 +146,32 @@ export class SyncImsUserController {
             isImsUserKnown: true,
             message: primary.reason ?? "No sync token available for this ims user",
         };
+    }
+
+    /**
+     * Answer for an IMSUser that is not linked to any login data. Asks the backend whether the id is an IMSUser at
+     * all, so that the reason is accurate: an IMSUser that exists in Gropius (e.g. created by an import) but whose
+     * IMS account nobody linked in the login service is not reported as an unknown id.
+     *
+     * @param imsUserId The neo4j id of the IMSUser
+     * @param imsId The neo4j id of the IMS the token was requested for
+     * @returns The result without token (`isImsUserKnown: false`)
+     */
+    private async getResultForUnlinkedImsUser(imsUserId: string, imsId: string): Promise<GetImsTokenResult> {
+        let message: string;
+        try {
+            const imsUserDetail = await this.imsUserFindingService.loadImsUserDetail(imsUserId);
+            message =
+                imsUserDetail.ims?.id === imsId ? NOT_LINKED_MESSAGE : "The ims user does not belong to the given IMS";
+        } catch (err: any) {
+            if (err instanceof NotAnImsUserError) {
+                message = "No ims user known for this id";
+            } else {
+                this.logger.warn(`Could not load ims user ${imsUserId} from the backend: ${err?.message ?? err}`);
+                message = "No login data is linked to this ims user id (could not check the id with the backend)";
+            }
+        }
+        return { token: null, isImsUserKnown: false, message };
     }
 
     /**
