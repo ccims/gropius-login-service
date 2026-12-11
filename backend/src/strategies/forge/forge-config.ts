@@ -20,6 +20,8 @@ export interface ForgeDescriptor {
     type: "gitlab" | "gitea";
     /** Human readable name, used in error messages */
     displayName: string;
+    /** Product name, used in error messages about accounts */
+    productName: string;
     /** Name of the IMSUser templated field (and login data key) holding the user id (as JSON string) */
     idField: "gitlab_id" | "gitea_id";
     /** Default web base URL if neither `baseUrl` nor the IMS filter gives one; null: must be configured */
@@ -41,8 +43,8 @@ export interface ForgeDescriptor {
     sendRedirectUriOnRefresh: boolean;
     /** OAuth error codes (besides `invalid_grant`) of a refresh request that mean the refresh token is unusable */
     additionalPermanentRefreshErrors: string[];
-    /** `Authorization` header value for a personal access token */
-    patAuthorizationHeader: (token: string) => string;
+    /** Request headers that authenticate with a personal access token */
+    patHeaders: (token: string) => Record<string, string>;
     /** Maps the JSON of `<api>/user` to the user data; null if the response is unusable */
     parseUser: (json: any) => ForgeUser | null;
 }
@@ -101,6 +103,11 @@ export function checkAndExtendForgeConfig(descriptor: ForgeDescriptor, instanceC
         if (Object.keys(filter).length == 0) {
             throw new Error("imsTemplatedFieldsFilter must not be empty");
         }
+        for (const key of [urlField, `${descriptor.type}-api-url`]) {
+            if (filter[key] != null) {
+                normalizeBaseUrl(filter[key], `${key} of imsTemplatedFieldsFilter`);
+            }
+        }
     }
     const baseUrl = instanceConfig["baseUrl"] ?? filter?.[urlField] ?? descriptor.defaultBaseUrl;
     if (!baseUrl) {
@@ -156,22 +163,27 @@ export function forgeImsUrlConstraints(descriptor: ForgeDescriptor, instanceConf
  *
  * @param descriptor The forge type
  * @param userUrl The URL of the current user endpoint (`<api>/user`)
- * @param authorizationHeader The value of the `Authorization` header
+ * @param authHeaders The headers that authenticate the request (e.g. `Authorization`)
+ * @param options `rejectRedirects`: fail instead of following redirects (for credentials in custom headers, which
+ *     fetch would forward to another host); `timeoutMs`: request timeout, default 30 s
  * @returns The user, or null if the token is invalid or the response unusable
+ * @throws If the instance cannot be reached, redirects (with `rejectRedirects`) or the response is not JSON
  */
 export async function fetchForgeUser(
     descriptor: ForgeDescriptor,
     userUrl: string,
-    authorizationHeader: string,
+    authHeaders: Record<string, string>,
+    options: { rejectRedirects?: boolean; timeoutMs?: number } = {},
 ): Promise<ForgeUser | null> {
     const response = await fetch(userUrl, {
         method: "GET",
         headers: {
-            Authorization: authorizationHeader,
+            ...authHeaders,
             Accept: "application/json",
             "User-Agent": "gropius-login-service",
         },
-        signal: AbortSignal.timeout(30 * 1000),
+        redirect: options.rejectRedirects ? "error" : "follow",
+        signal: AbortSignal.timeout(options.timeoutMs ?? 30 * 1000),
     });
     if (!response.ok) {
         return null;
@@ -190,6 +202,7 @@ export async function fetchForgeUser(
 export const GITLAB_DESCRIPTOR: ForgeDescriptor = {
     type: "gitlab",
     displayName: "GitLab instance",
+    productName: "GitLab",
     idField: "gitlab_id",
     defaultBaseUrl: "https://gitlab.com",
     authorizePath: "/oauth/authorize",
@@ -198,9 +211,14 @@ export const GITLAB_DESCRIPTOR: ForgeDescriptor = {
     defaultSyncScopes: ["api"],
     sendRedirectUriOnRefresh: true,
     additionalPermanentRefreshErrors: [],
-    patAuthorizationHeader: (token) => `Bearer ${token}`,
+    // PATs, project and group access tokens; the header is not forwarded on redirects, so they are rejected
+    patHeaders: (token) => ({ "PRIVATE-TOKEN": token }),
     parseUser: (json) => {
-        const id = toForgeId(json?.id);
+        // GitLab returns the id as JSON number; anything else is not a usable identity
+        if (typeof json?.id !== "number" || !Number.isSafeInteger(json.id) || json.id <= 0) {
+            return null;
+        }
+        const id = toForgeId(json.id);
         if (!id || typeof json.username !== "string") {
             return null;
         }
@@ -226,6 +244,7 @@ export const GITLAB_DESCRIPTOR: ForgeDescriptor = {
 export const GITEA_DESCRIPTOR: ForgeDescriptor = {
     type: "gitea",
     displayName: "Gitea/Forgejo instance",
+    productName: "Gitea/Forgejo",
     idField: "gitea_id",
     defaultBaseUrl: null,
     authorizePath: "/login/oauth/authorize",
@@ -239,7 +258,7 @@ export const GITEA_DESCRIPTOR: ForgeDescriptor = {
     // Gitea answers `unauthorized_client` if a refresh token is used twice (with INVALIDATE_REFRESH_TOKENS)
     // and revokes the whole grant
     additionalPermanentRefreshErrors: ["unauthorized_client"],
-    patAuthorizationHeader: (token) => `token ${token}`,
+    patHeaders: (token) => ({ Authorization: `token ${token}` }),
     parseUser: (json) => {
         const id = toForgeId(json?.id);
         if (!id || typeof json.login !== "string") {

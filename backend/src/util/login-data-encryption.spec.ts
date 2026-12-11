@@ -144,6 +144,16 @@ describe("GROPIUS_LOGIN_DATA_ENCRYPTION_KEY validation", () => {
         assert.equal(validate({ NODE_ENV: "testing", GROPIUS_LOGIN_DATA_ENCRYPTION_KEY: "" }), undefined);
     });
 
+    it("accepts the optional legacy GitLab token key only as base64 of 32 bytes", () => {
+        const production = { NODE_ENV: "production", GROPIUS_LOGIN_DATA_ENCRYPTION_KEY: validKey };
+        assert.equal(
+            validate({ ...production, GROPIUS_GITLAB_TOKEN_ENCRYPTION_KEY: OTHER_KEY.toString("base64") }),
+            undefined,
+        );
+        assert.equal(validate({ ...production, GROPIUS_GITLAB_TOKEN_ENCRYPTION_KEY: "" }), undefined);
+        assert.ok(validate({ ...production, GROPIUS_GITLAB_TOKEN_ENCRYPTION_KEY: "c2hvcnQ=" }));
+    });
+
     it("rejects keys that are not base64 of 32 bytes", () => {
         for (const key of ["short", randomBytes(16).toString("base64"), "not base64 !!!", "TODO"]) {
             assert.ok(validate({ NODE_ENV: "development", GROPIUS_LOGIN_DATA_ENCRYPTION_KEY: key }), key);
