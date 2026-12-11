@@ -77,7 +77,12 @@ describe("SyncImsUserController.getIMSToken", () => {
         const imsUserService = {
             findOneBy: async ({ neo4jId }) => {
                 const linked = imsUserLinks.get(neo4jId);
-                return linked ? { neo4jId, loginData: Promise.resolve(linked) } : null;
+                if (!linked) {
+                    return null;
+                }
+                // an Error stands for a login data that cannot be loaded (e.g. not decryptable)
+                const loaded = linked instanceof Error ? Promise.reject(linked) : Promise.resolve(linked);
+                return { neo4jId, loginData: loaded };
             },
         } as any;
         const graphqlService = {
@@ -206,6 +211,14 @@ describe("SyncImsUserController.getIMSToken", () => {
         backendImsUsers.get("imsuser-good").ims = ims("ims-good", { "gitlab-url": "https://attacker.example.com" });
         const result = await controller.getIMSToken("imsuser-good", "ims-good");
         assert.equal(result.token, null);
+    });
+
+    it("fails closed without throwing if the login data cannot be loaded (e.g. not decryptable)", async () => {
+        imsUserLinks.set("imsuser-good", new Error('Could not decrypt login data field "token"') as any);
+        const result = await controller.getIMSToken("imsuser-good", "ims-good");
+        assert.equal(result.token, null);
+        assert.equal(result.isImsUserKnown, true);
+        assert.match(result.message, /Could not load the login data/);
     });
 
     it("fails closed if the backend cannot load the IMSUser", async () => {

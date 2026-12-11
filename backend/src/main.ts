@@ -5,6 +5,7 @@ import { OpenApiTag } from "./util/openapi-tag.js";
 import { ConfigModule } from "@nestjs/config";
 import { Logger, type LogLevel } from "@nestjs/common";
 import { checkLoginDataEncryptionAtStartup } from "./util/login-data-encryption.js";
+import { logUnhandledRejections } from "./util/unhandled-rejection.js";
 // cookie-session is a CommonJS `export =` module; under ESM the default import is the callable itself.
 import session from "cookie-session";
 import type { NextFunction, Request, Response } from "express";
@@ -12,6 +13,9 @@ import type { NestExpressApplication } from "@nestjs/platform-express";
 import { ConfigService } from "@nestjs/config";
 
 async function bootstrap() {
+    // A failing lazy relation load (e.g. an undecryptable login data) must not terminate the service
+    logUnhandledRejections(new Logger("UnhandledRejection"));
+
     const logLevels = ["log", "error", "warn"];
     if (["development", "testing"].includes(process.env.NODE_ENV)) {
         logLevels.push("debug", "verbose");
