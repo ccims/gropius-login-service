@@ -103,7 +103,18 @@ export class SyncImsUserController {
             };
         }
 
-        const loginData = await imsUser.loginData;
+        let loginData: UserLoginData;
+        try {
+            loginData = await imsUser.loginData;
+        } catch (err: any) {
+            // e.g. values that cannot be decrypted (wrong GROPIUS_LOGIN_DATA_ENCRYPTION_KEY): fail closed with a reason
+            this.logger.warn(`Could not load the login data of ims user ${imsUserId}: ${err?.message ?? err}`);
+            return {
+                token: null,
+                isImsUserKnown: true,
+                message: "Could not load the login data of the ims user",
+            };
+        }
         const consentCache = new Map<string, Promise<string | undefined>>();
         const primary = await this.getSyncDataIfAllowed(loginData, imsUserDetail.ims, consentCache);
         if (primary.data?.token) {
