@@ -1,6 +1,6 @@
 import { ApiHideProperty } from "@nestjs/swagger";
-import { loginDataEncryptionTransformer } from "../../util/login-data-encryption.js";
-import { Column, Entity, JoinColumn, ManyToOne, PrimaryGeneratedColumn } from "typeorm";
+import { loginDataEncryptionTransformer, reportUnreadableSecrets } from "../../util/login-data-encryption.js";
+import { AfterLoad, Column, Entity, JoinColumn, ManyToOne, PrimaryGeneratedColumn } from "typeorm";
 import { StrategyInstance } from "./StrategyInstance.entity.js";
 import { UserLoginData } from "./UserLoginData.entity.js";
 
@@ -109,6 +109,11 @@ export class ActiveLogin {
     assert() {
         if (!this.isValid) throw new Error(`Active login set invalid`);
         if (this.isExpired) throw new Error(`Active login is expired`);
+    }
+
+    @AfterLoad()
+    reportUnreadableSecrets() {
+        reportUnreadableSecrets("active login", this.id, this.data);
     }
 
     toJSON() {

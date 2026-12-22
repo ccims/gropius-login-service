@@ -133,9 +133,8 @@ describe("gitlab-token: tokens at rest", () => {
         assert.equal(loginDataEncryptionTransformer.from(stored).token, "fixture-token");
         const raw = Buffer.from(stored.token.slice(ENCRYPTED_VALUE_PREFIX.length), "base64");
         raw[raw.length - 1] ^= 1;
-        assert.throws(() =>
-            loginDataEncryptionTransformer.from({ ...stored, token: ENCRYPTED_VALUE_PREFIX + raw.toString("base64") }),
-        );
+        const tampered = { ...stored, token: ENCRYPTED_VALUE_PREFIX + raw.toString("base64") };
+        assert.equal(loginDataEncryptionTransformer.from(tampered).token, undefined);
     });
 });
 

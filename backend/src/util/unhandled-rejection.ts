@@ -15,10 +15,9 @@ interface RejectionSource {
  * TypeORM's lazy relations attach a `.then()` without a rejection handler to the loading promise
  * (`RelationLoader.setPromise`). If loading a lazy relation fails, the caller awaiting it gets the error
  * (and handles it, e.g. as a 500), but the derived promise rejects unhandled, which makes Node exit.
- * Loading a login data whose encrypted values cannot be decrypted (wrong or changed
- * `GROPIUS_LOGIN_DATA_ENCRYPTION_KEY`, damaged value) fails this way, e.g. `await imsUser.loginData`,
- * which the sync token handout used: one such row took the whole login service down on every request.
- * The handout now loads the login data with an explicit query; this listener stays as a safety net.
+ * Loading a login data whose encrypted values cannot be decrypted failed this way, and one such row took the whole
+ * login service down on every request. Such values no longer make the loading fail (see `login-data-encryption.ts`);
+ * this listener stays as a safety net, e.g. for database errors.
  *
  * @param logger Where to log the rejections
  * @param source The process (only replaced in tests)

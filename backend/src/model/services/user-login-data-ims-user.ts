@@ -12,8 +12,8 @@ export class UserLoginDataImsUserService extends Repository<UserLoginDataImsUser
     /**
      * Loads the login data an IMSUser is linked to, with an explicit query.
      *
-     * Use this instead of the lazy relation {@link UserLoginDataImsUser.loginData} where loading may fail, e.g.
-     * because a value cannot be decrypted: TypeORM's lazy relation loader leaves a derived promise without a
+     * Use this instead of the lazy relation {@link UserLoginDataImsUser.loginData} where loading may fail
+     * (e.g. a database error): TypeORM's lazy relation loader leaves a derived promise without a
      * rejection handler, so every failure is also reported as an unhandled rejection. Here a failure only rejects
      * the returned promise.
      *

@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "crypto";
+import { inspect } from "node:util";
 import {
     ENCRYPTED_VALUE_PREFIX,
     getLoginDataCipher,
+    getUnreadableSecretFields,
     LoginDataCipher,
     loginDataEncryptionTransformer,
     parseLoginDataEncryptionKey,
@@ -55,27 +57,52 @@ describe("LoginDataCipher", () => {
         assert.equal(cipher.encryptSecrets(once).token, once.token);
     });
 
-    it("fails closed with a wrong key", () => {
-        const stored = cipher.encryptSecrets({ accessToken: "at" });
-        assert.throws(() => new LoginDataCipher(OTHER_KEY).decryptSecrets(stored), /Could not decrypt/);
+    /** The value is missing in the loaded data */
+    function assertUnreadable(reader: LoginDataCipher, stored: object, field: string) {
+        const loaded = reader.decryptSecrets(stored);
+        assert.equal(field in loaded, false);
+        assert.deepEqual(getUnreadableSecretFields(loaded), [field]);
+        // neither in the JSON nor in logs
+        for (const text of [JSON.stringify(loaded), inspect(loaded, { showHidden: true, depth: 10 })]) {
+            assert.ok(!text.includes(ENCRYPTED_VALUE_PREFIX));
+        }
+        assert.deepEqual(reader.encryptSecrets(loaded), stored, "written back unchanged");
+    }
+
+    it("does not return a value with a wrong key", () => {
+        const stored = cipher.encryptSecrets({ accessToken: "at", expiresAt: "2030" });
+        assertUnreadable(new LoginDataCipher(OTHER_KEY), stored, "accessToken");
+        assert.deepEqual(getUnreadableSecretFields(cipher.decryptSecrets(stored)), []);
     });
 
-    it("fails closed on tampered values and values moved to another field", () => {
+    it("keeps an unreadable value until a new one is set", () => {
+        const stored = cipher.encryptSecrets({ accessToken: "at", refreshToken: "rt" });
+        const other = new LoginDataCipher(OTHER_KEY);
+        const loaded = other.decryptSecrets(stored);
+        for (const empty of [null, undefined, ""]) {
+            assert.deepEqual(other.encryptSecrets({ ...loaded, accessToken: empty }), stored);
+        }
+        const changed = { ...loaded, accessToken: "new" };
+        assert.deepEqual(getUnreadableSecretFields(changed), ["refreshToken"]);
+        const rewritten = other.encryptSecrets(changed);
+        assert.equal(rewritten.refreshToken, stored.refreshToken);
+        assert.equal(other.decryptSecrets(rewritten).accessToken, "new");
+        assert.equal(cipher.decryptSecrets(rewritten).refreshToken, "rt");
+    });
+
+    it("does not return tampered values and values moved to another field", () => {
         const stored = cipher.encryptSecrets({ accessToken: "at", refreshToken: "rt" });
         const raw = Buffer.from(stored.accessToken.slice(ENCRYPTED_VALUE_PREFIX.length), "base64");
         raw[raw.length - 1] ^= 1;
-        assert.throws(
-            () => cipher.decryptSecrets({ accessToken: ENCRYPTED_VALUE_PREFIX + raw.toString("base64") }),
-            /Could not decrypt/,
-        );
-        assert.throws(() => cipher.decryptSecrets({ refreshToken: stored.accessToken }), /Could not decrypt/);
-        assert.throws(() => cipher.decryptSecrets({ token: ENCRYPTED_VALUE_PREFIX + "AAAA" }), /not a valid/);
+        assertUnreadable(cipher, { accessToken: ENCRYPTED_VALUE_PREFIX + raw.toString("base64") }, "accessToken");
+        assertUnreadable(cipher, { refreshToken: stored.accessToken }, "refreshToken");
+        assertUnreadable(cipher, { token: ENCRYPTED_VALUE_PREFIX + "AAAA" }, "token");
     });
 
-    it("without a key, writes plaintext and refuses to read encrypted values", () => {
+    it("without a key, writes plaintext and does not return encrypted values", () => {
         const noKey = new LoginDataCipher(null);
         assert.deepEqual(noKey.encryptSecrets({ token: "t" }), { token: "t" });
-        assert.throws(() => noKey.decryptSecrets(cipher.encryptSecrets({ token: "t" })), /not configured/);
+        assertUnreadable(noKey, cipher.encryptSecrets({ token: "t" }), "token");
     });
 
     it("passes null, empty values and non-objects through", () => {
@@ -107,7 +134,7 @@ describe("loginDataEncryptionTransformer", () => {
         assert.deepEqual(loginDataEncryptionTransformer.from(stored), { refreshToken: "rt" });
 
         process.env.GROPIUS_LOGIN_DATA_ENCRYPTION_KEY = OTHER_KEY.toString("base64");
-        assert.throws(() => loginDataEncryptionTransformer.from(stored), /Could not decrypt/);
+        assert.equal(loginDataEncryptionTransformer.from(stored).refreshToken, undefined);
 
         delete process.env.GROPIUS_LOGIN_DATA_ENCRYPTION_KEY;
         assert.equal(getLoginDataCipher().isEnabled, false);
