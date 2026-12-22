@@ -317,6 +317,25 @@ describe("SyncImsUserController.getIMSToken", () => {
         assert.equal(result.isImsUserKnown, true);
     });
 
+    it("passes the reason of the strategy and strategy specific keys on", async () => {
+        const strategy = controller["strategyService"].getStrategyByName("gitlab-token");
+        strategy.getSyncDataForLoginData = async () => ({ token: null, type: "PAT", message: "site not authorized" });
+        assert.deepEqual(await controller.getIMSToken("imsuser-good", "ims-good"), {
+            token: null,
+            isImsUserKnown: true,
+            message: "site not authorized",
+            type: "PAT",
+        });
+        strategy.getSyncDataForLoginData = async () => ({ token: "t", type: "PAT", email: "bot@example.org" });
+        assert.deepEqual(await controller.getIMSToken("imsuser-good", "ims-good"), {
+            token: "t",
+            isImsUserKnown: true,
+            message: null,
+            type: "PAT",
+            email: "bot@example.org",
+        });
+    });
+
     it("does not use the fallback login data for a foreign API URL", async () => {
         // Second (PAT) instance of the same user; the linked login data cannot provide a token
         const second = instance("inst-second", { baseUrl: GOOD_HOST });
