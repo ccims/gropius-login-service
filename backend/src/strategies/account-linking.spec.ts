@@ -2,7 +2,9 @@
 import "../model/model.module.js";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { HttpException } from "@nestjs/common";
+import { randomBytes } from "node:crypto";
+import { inspect } from "node:util";
+import { HttpException, Logger } from "@nestjs/common";
 import { DataSource, getMetadataArgsStorage } from "typeorm";
 import { UpdateActionController } from "../api-internal/update-action.controller.js";
 import { BackendUserService } from "../backend-services/backend-user.service.js";
@@ -25,6 +27,7 @@ import { StrategyInstanceService } from "../model/services/strategy-instance.ser
 import { UserLoginDataImsUserService } from "../model/services/user-login-data-ims-user.js";
 import { UserLoginDataService } from "../model/services/user-login-data.service.js";
 import { Context, FlowKind, FlowState } from "../util/Context.js";
+import { ENCRYPTED_VALUE_PREFIX, LOGIN_DATA_ENCRYPTION_KEY_ENV } from "../util/login-data-encryption.js";
 import { FlowType } from "./AuthResult.js";
 import { GithubTokenStrategyService } from "./github-token/github-token.service.js";
 import { GitlabTokenStrategyService } from "./gitlab-token/gitlab-token.service.js";
@@ -695,4 +698,158 @@ describe("messages of failed authentications", () => {
             );
         });
     }
+});
+
+describe("tokens that cannot be decrypted (encryption key lost or changed)", () => {
+    const OLD_KEY = randomBytes(32).toString("base64");
+    const NEW_KEY = randomBytes(32).toString("base64");
+    let previousKey: string | undefined;
+    let logged: string[];
+
+    beforeEach(() => {
+        previousKey = process.env[LOGIN_DATA_ENCRYPTION_KEY_ENV];
+        process.env[LOGIN_DATA_ENCRYPTION_KEY_ENV] = OLD_KEY;
+        logged = [];
+        const log = (...args: unknown[]) => logged.push(inspect(args, { depth: 10, showHidden: true }));
+        Logger.overrideLogger({ log, error: log, warn: log, debug: log, verbose: log });
+    });
+
+    afterEach(() => {
+        Logger.overrideLogger(true);
+        if (previousKey === undefined) {
+            delete process.env[LOGIN_DATA_ENCRYPTION_KEY_ENV];
+        } else {
+            process.env[LOGIN_DATA_ENCRYPTION_KEY_ENV] = previousKey;
+        }
+        const all = logged.join("\n");
+        assert.ok(!all.includes(ENCRYPTED_VALUE_PREFIX), "ciphertext in the log");
+        assert.doesNotMatch(all, /old-secret|new-secret/);
+    });
+
+    /** What the database contains, without the transformer */
+    async function stored(table: "user_login_data" | "active_login", id: string): Promise<any> {
+        const [row] = await dataSource.query(`SELECT json("data") AS "data" FROM "${table}" WHERE "id" = ?`, [id]);
+        return JSON.parse(row.data);
+    }
+
+    function strategyOf(type: string) {
+        return strategiesRepository.getStrategyByName(type);
+    }
+
+    for (const [type, { config, user, other }] of Object.entries(TOKEN_STRATEGIES)) {
+        const body = (token: string) => ({ token, email: "bot@example.org" });
+
+        describe(type, () => {
+            let instance: StrategyInstance;
+            let id: string;
+            let ciphertext: string;
+
+            beforeEach(async () => {
+                instance = await createInstance(type, config);
+                globalThis.fetch = (async () => Response.json(user)) as any;
+                await link(instance, users.alice, FlowType.REGISTER_WITH_SYNC, body("old-secret"));
+                ({ id } = await onlyLoginData());
+                ciphertext = (await stored("user_login_data", id)).token;
+                assert.ok(ciphertext.startsWith(ENCRYPTED_VALUE_PREFIX));
+                process.env[LOGIN_DATA_ENCRYPTION_KEY_ENV] = NEW_KEY;
+            });
+
+            it("linking again replaces the token, but not for another user", async () => {
+                await assert.rejects(
+                    link(instance, users.bob, FlowType.REGISTER_WITH_SYNC, body("new-secret-bob")),
+                    /already linked to another Gropius user/,
+                );
+                assert.equal((await stored("user_login_data", id)).token, ciphertext);
+                await link(instance, users.alice, FlowType.REGISTER_WITH_SYNC, body("new-secret"));
+                const loginData = await onlyLoginData();
+                assert.equal(loginData.id, id);
+                assert.equal((await strategyOf(type).getSyncDataForLoginData(loginData)).token, "new-secret");
+                assert.notEqual((await stored("user_login_data", id)).token, ciphertext);
+            });
+
+            it("update-token replaces the token, only for the same account", async () => {
+                const loginData = await onlyLoginData();
+                globalThis.fetch = (async () => Response.json({ ...user, ...other })) as any;
+                await assert.rejects(strategyOf(type).handleAction(loginData, "update-token", body("new-secret")));
+                assert.equal((await stored("user_login_data", id)).token, ciphertext);
+                globalThis.fetch = (async () => Response.json(user)) as any;
+                await strategyOf(type).handleAction(await onlyLoginData(), "update-token", body("new-secret"));
+                const updated = await onlyLoginData();
+                assert.equal((await strategyOf(type).getSyncDataForLoginData(updated)).token, "new-secret");
+            });
+
+            it("is never handed out and stays stored until it is replaced", async () => {
+                const loginData = await onlyLoginData();
+                assert.equal((await strategyOf(type).getSyncDataForLoginData(loginData)).token, null);
+                loginData.data = { ...loginData.data, displayName: "Renamed" };
+                await loginDataService.save(loginData);
+                loginData.data = { ...loginData.data, token: null };
+                loginData.state = LoginState.BLOCKED;
+                await loginDataService.save(loginData);
+                const row = await stored("user_login_data", id);
+                assert.equal(row.token, ciphertext);
+                assert.equal(row.displayName, "Renamed");
+
+                process.env[LOGIN_DATA_ENCRYPTION_KEY_ENV] = OLD_KEY;
+                const restored = await onlyLoginData();
+                assert.equal((await strategyOf(type).getSyncDataForLoginData(restored)).token, "old-secret");
+            });
+
+            it("does not affect other entries, can be removed, and is logged once by id", async () => {
+                globalThis.fetch = (async () => Response.json({ ...user, ...other })) as any;
+                await link(instance, users.bob, FlowType.REGISTER_WITH_SYNC, body("new-secret-bob"));
+                const all = await loginDataService.findBy({ strategyInstance: { id: instance.id } });
+                assert.equal(all.length, 2);
+                assert.equal((await loginDataService.findBy({ user: { id: users.alice.id } })).length, 1);
+                const messages = logged.filter((message) => message.includes(id));
+                assert.equal(messages.length, 1);
+                assert.match(messages[0], /cannot be decrypted/);
+
+                await remove(
+                    all.find((loginData) => loginData.id == id),
+                    users.alice,
+                );
+                assert.notEqual((await onlyLoginData()).id, id);
+            });
+        });
+    }
+
+    it("OAuth: linking again restores the sync, the old active login is skipped and kept", async () => {
+        const jira = await createInstance("jira", JIRA_OAUTH);
+        atlassianAnswers("a:1", "old-secret");
+        await link(jira, users.alice, FlowType.REGISTER_WITH_SYNC);
+        const [old] = await activeLoginService.find();
+        const before = await stored("active_login", old.id);
+        assert.ok(before.accessToken.startsWith(ENCRYPTED_VALUE_PREFIX));
+
+        process.env[LOGIN_DATA_ENCRYPTION_KEY_ENV] = NEW_KEY;
+        assert.equal(await syncToken(await onlyLoginData()), null);
+        await activeLoginService.extendExpiration(await activeLoginService.findOneByOrFail({ id: old.id }));
+        assert.deepEqual(await stored("active_login", old.id), before);
+        assert.equal((await activeLoginService.findOneByOrFail({ id: old.id })).isValid, true);
+        assert.ok(logged.some((message) => message.includes(old.id) && /cannot be decrypted/.test(message)));
+
+        atlassianAnswers("a:1", "new-secret");
+        await link(jira, users.alice, FlowType.REGISTER_WITH_SYNC);
+        assert.equal(await syncToken(await onlyLoginData()), "new-secret");
+
+        process.env[LOGIN_DATA_ENCRYPTION_KEY_ENV] = OLD_KEY;
+        assert.equal(await syncToken(await onlyLoginData()), "old-secret");
+    });
+
+    it("OAuth: an unreadable refresh token does not invalidate the active login", async () => {
+        const jira = await createInstance("jira", JIRA_OAUTH);
+        atlassianAnswers("a:1", "old-secret");
+        await link(jira, users.alice, FlowType.REGISTER_WITH_SYNC);
+        const [login] = await activeLoginService.find();
+        const row = await stored("active_login", login.id);
+        // a value from before the encryption next to an encrypted one, expired
+        const data = { ...row, accessToken: "old-secret", expiresAt: new Date(0).toISOString() };
+        await dataSource.query(`UPDATE "active_login" SET "data" = jsonb(?)`, [JSON.stringify(data)]);
+        process.env[LOGIN_DATA_ENCRYPTION_KEY_ENV] = NEW_KEY;
+        const oauth = new OAuthSyncTokenService(activeLoginService, dataSource);
+        assert.equal(await oauth.getSyncToken(await onlyLoginData(), { tokenUrl: "https://x.example" } as any), null);
+        assert.equal((await activeLoginService.findOneByOrFail({ id: login.id })).isValid, true);
+        assert.equal((await stored("active_login", login.id)).refreshToken, row.refreshToken);
+    });
 });

@@ -23,10 +23,15 @@ import {
 import { OpenApiTag } from "../util/openapi-tag.js";
 import { LinkImsUsersInputDto } from "./dto/link-ims-users-input.dto.js";
 import { LoginState, UserLoginData } from "../model/postgres/UserLoginData.entity.js";
+import { getUnreadableSecretFields } from "../util/login-data-encryption.js";
 
 /**
  * Reason for an IMSUser that exists in Gropius but is not linked to any login data of the login service.
  */
+const UNREADABLE_TOKEN_MESSAGE =
+    "The stored token of the ims user cannot be decrypted (encryption key changed?), " +
+    "its owner has to link the account again";
+
 const NOT_LINKED_MESSAGE =
     "The ims user is not linked to any login data " +
     "(link its IMS account to a Gropius user in the login service, e.g. as sync account)";
@@ -116,7 +121,7 @@ export class SyncImsUserController {
             // as an unhandled rejection (with a stack trace) on every request
             loginData = await this.imsUserService.findLoginDataOfImsUser(imsUserId);
         } catch (err: any) {
-            // e.g. values that cannot be decrypted (wrong GROPIUS_LOGIN_DATA_ENCRYPTION_KEY): fail closed with a reason
+            // fail closed with a reason
             this.logger.warn(`Could not load the login data of ims user ${imsUserId}: ${err?.message ?? err}`);
             return {
                 token: null,
@@ -216,6 +221,9 @@ export class SyncImsUserController {
         }
         try {
             const data = await strategy.getSyncDataForLoginData(loginData);
+            if (!data?.token && getUnreadableSecretFields(loginData.data).length > 0) {
+                return { data, reason: UNREADABLE_TOKEN_MESSAGE };
+            }
             return {
                 data,
                 reason: data?.token ? undefined : (data?.message ?? "No sync token available for this ims user"),

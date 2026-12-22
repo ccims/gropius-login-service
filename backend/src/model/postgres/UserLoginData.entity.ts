@@ -1,6 +1,6 @@
 import { ApiHideProperty } from "@nestjs/swagger";
-import { loginDataEncryptionTransformer } from "../../util/login-data-encryption.js";
-import { Column, Entity, JoinColumn, ManyToOne, OneToMany, PrimaryGeneratedColumn } from "typeorm";
+import { loginDataEncryptionTransformer, reportUnreadableSecrets } from "../../util/login-data-encryption.js";
+import { AfterLoad, Column, Entity, JoinColumn, ManyToOne, OneToMany, PrimaryGeneratedColumn } from "typeorm";
 import { ActiveLogin } from "./ActiveLogin.entity.js";
 import { LoginUser } from "./LoginUser.entity.js";
 import { StrategyInstance } from "./StrategyInstance.entity.js";
@@ -120,6 +120,11 @@ export class UserLoginData {
     @OneToMany(() => ActiveLogin, (login) => login.loginInstanceFor)
     @ApiHideProperty()
     loginsUsingThis: Promise<ActiveLogin[]>;
+
+    @AfterLoad()
+    reportUnreadableSecrets() {
+        reportUnreadableSecrets("login data", this.id, this.data);
+    }
 
     toJSON() {
         return { id: this.id, state: this.state };

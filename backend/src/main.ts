@@ -13,7 +13,7 @@ import type { NestExpressApplication } from "@nestjs/platform-express";
 import { ConfigService } from "@nestjs/config";
 
 async function bootstrap() {
-    // A failing lazy relation load (e.g. an undecryptable login data) must not terminate the service
+    // A failing lazy relation load (e.g. a database error) must not terminate the service
     logUnhandledRejections(new Logger("UnhandledRejection"));
 
     const logLevels = ["log", "error", "warn"];

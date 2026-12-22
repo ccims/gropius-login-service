@@ -2,6 +2,7 @@ import { Injectable, Logger } from "@nestjs/common";
 import { DataSource } from "typeorm";
 import { ActiveLogin } from "../model/postgres/ActiveLogin.entity.js";
 import { UserLoginData } from "../model/postgres/UserLoginData.entity.js";
+import { getUnreadableSecretFields } from "../util/login-data-encryption.js";
 import { ActiveLoginService } from "../model/services/active-login.service.js";
 
 /**
@@ -150,6 +151,10 @@ export class OAuthSyncTokenService {
         const isRejected = rejectedTokens.has(login.data["accessToken"]);
         if (!isRejected && (expiresAt == null || expiresAt - Date.now() > this.refreshSkewMs)) {
             return login.data["accessToken"];
+        }
+        if (getUnreadableSecretFields(login.data).includes("refreshToken")) {
+            // not invalidated: it works again if the old encryption key is restored
+            return isRejected || expiresAt <= Date.now() ? null : login.data["accessToken"];
         }
         if (!refreshConfig || !login.data["refreshToken"]) {
             if (isRejected || expiresAt <= Date.now()) {
