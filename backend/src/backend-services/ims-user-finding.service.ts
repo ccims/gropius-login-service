@@ -18,7 +18,7 @@ import type {
     ImsUserFilterInput,
     ImsUserWithDetailFragment,
 } from "../model/graphql/generated/graphql.js";
-import { imsUrlsMatch } from "../util/forge-urls.js";
+import { imsUrlsMatch, isImsUrlField, isSameImsUrl } from "../util/forge-urls.js";
 
 /**
  * Fields that are not compared on the templated fields of the ims bust instead on the fields of the ims directly
@@ -184,7 +184,8 @@ export class ImsUserFindingService {
      * Can be used directly on e.g. the ims as node to check the description
      * or on the templated fields of the ims to check those
      *
-     * Values are compared with deep equality, so object valued filter fields work.
+     * Values are compared with deep equality, so object valued filter fields work. The URL fields of the IMS
+     * ({@link isImsUrlField}) also match in another spelling of the same URL (e.g. with a trailing slash).
      * Filter values that are `null` or `undefined` are not checked (consistent with the GraphQL filter built in
      * {@link findImsUserIdsForLoginData}); falsy values like `false`, `0` or `""` are checked.
      *
@@ -201,7 +202,9 @@ export class ImsUserFindingService {
         for (const key of fields) {
             const required = requiredTemplatedValues[key];
             if (required !== null && required !== undefined) {
-                if (!deepEqual(required, node[key])) {
+                const matches =
+                    deepEqual(required, node[key]) || (isImsUrlField(key) && isSameImsUrl(node[key], required));
+                if (!matches) {
                     return false;
                 }
             }
@@ -590,6 +593,11 @@ export class ImsUserFindingService {
         const directRequiredIms = this.transformObjectToFilterObject(
             this.extractFieldsFromObject(requiredImsTemplatedValues, imsTemplatedDirectFields),
         );
+        // The backend only compares exactly, but an IMS may have another spelling of the same URL: checked below
+        const requiredImsUrls = this.extractFieldsFromObject(
+            requiredImsTemplatedValues,
+            Object.keys(requiredImsTemplatedValues).filter(isImsUrlField),
+        );
         const templateNames = strategy.getImsTemplateNamesForStrategyInstance(strategyInstance);
 
         const configuredUserTemplatedFields = await strategy.getImsUserTemplatedValuesForLoginData(loginData);
@@ -619,10 +627,14 @@ export class ImsUserFindingService {
             },
         });
 
-        // The API URL of an IMS must not differ from the one of the instance (cannot be expressed as filter)
-        const matchingImss = result.imss.nodes.filter((ims) =>
-            this.checkImsUrls(strategy, strategyInstance, jsonFieldArrayToObject(ims.templatedFields ?? [])),
-        );
+        // Neither the URLs of the filter nor the API URL may differ (cannot be expressed as backend filter)
+        const matchingImss = result.imss.nodes.filter((ims) => {
+            const templatedValues = jsonFieldArrayToObject(ims.templatedFields ?? []);
+            return (
+                this.checkFieldsDirectly(templatedValues, { ...requiredImsUrls }) &&
+                this.checkImsUrls(strategy, strategyInstance, templatedValues)
+            );
+        });
 
         this.logger.debug("Retrieved matching imss and ims users:", matchingImss);
         return {

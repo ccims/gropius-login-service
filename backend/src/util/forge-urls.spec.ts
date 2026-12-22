@@ -1,6 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { imsUrlsMatch, normalizeUrlForComparison } from "./forge-urls.js";
+import {
+    imsUrlsMatch,
+    isImsUrlField,
+    isSameImsUrl,
+    normalizeBaseUrl,
+    normalizeUrlForComparison,
+} from "./forge-urls.js";
 import { forgeImsUrlConstraints, GITEA_DESCRIPTOR, GITLAB_DESCRIPTOR } from "../strategies/forge/forge-config.js";
 import { githubImsUrlConstraints } from "../strategies/github/github-config.js";
 
@@ -23,6 +29,58 @@ describe("normalizeUrlForComparison", () => {
         assert.equal(normalizeUrlForComparison("not a url"), null);
         assert.equal(normalizeUrlForComparison(42), null);
         assert.equal(normalizeUrlForComparison(""), null);
+    });
+
+    it("rejects values that another URL parser may read differently", () => {
+        for (const url of ["https://a.example\\@b.example", "https://a.exa\nmple", "https://a.example/#b"]) {
+            assert.equal(normalizeUrlForComparison(url), null);
+        }
+    });
+});
+
+describe("isSameImsUrl", () => {
+    const url = "https://jira.example.org/jira";
+
+    it("accepts other spellings", () => {
+        for (const same of [`${url}/`, "HTTPS://Jira.Example.org/jira", "https://jira.example.org:443/jira//"]) {
+            assert.ok(isSameImsUrl(same, url), same);
+        }
+    });
+
+    it("does not accept another instance", () => {
+        for (const other of [
+            "https://jira.example.org",
+            "https://jira.example.org/jira/projects",
+            "https://jira.example.org/jira2",
+            "https://jira.example.org/Jira",
+            "http://jira.example.org/jira",
+            "https://jira.example.org:8443/jira",
+            "https://jira.example.org.evil.example/jira",
+            "https://jira.example.org@evil.example/jira",
+            "",
+            null,
+            undefined,
+        ]) {
+            assert.equal(isSameImsUrl(other, url), false, String(other));
+        }
+        assert.equal(isSameImsUrl("no url", "no url"), false);
+        assert.equal(isSameImsUrl(undefined, undefined), false);
+    });
+
+    it("is used for the URL fields only", () => {
+        assert.ok(["github-url", "gitlab-api-url", "gitea-url", "jira-url", "graphql-url"].every(isImsUrlField));
+        assert.ok(!["url", "name", "jira-url-2", "homepage-url"].some(isImsUrlField));
+    });
+});
+
+describe("normalizeBaseUrl", () => {
+    it("does not repeat the value in errors, it may contain credentials", () => {
+        for (const url of ["https://user:pw-secret@host", "pw-secret", "ftp://pw-secret", "https://host?pw-secret"]) {
+            assert.throws(
+                () => normalizeBaseUrl(url, "baseUrl"),
+                (err: any) => /^baseUrl /.test(err.message) && !err.message.includes("pw-secret"),
+            );
+        }
     });
 });
 

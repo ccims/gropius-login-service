@@ -60,6 +60,8 @@ describe("SyncImsUserController.getIMSToken", () => {
     let consentQueries: number;
     let controller: SyncImsUserController;
     let findingService: ImsUserFindingService;
+    /** The IMS filter of the last login-side search */
+    let lastImsFilter: any;
 
     beforeEach(() => {
         const strategiesService = new StrategiesService();
@@ -134,7 +136,8 @@ describe("SyncImsUserController.getIMSToken", () => {
                     return { imss: { nodes: allowed ? [{ id: variables.imsId }] : [] } };
                 }
                 if (name == "getImsUsersAndImsFieldsByTemplatedFieldValues") {
-                    // login-side search: the filter only pins gitlab-url, both IMSs match it
+                    // login-side search: URLs are not part of the filter, so all IMSs match it
+                    lastImsFilter = variables.imsFilterInput;
                     return {
                         imss: {
                             nodes: [...backendImsUsers.entries()].map(([id, user]) => ({
@@ -364,6 +367,26 @@ describe("SyncImsUserController.getIMSToken", () => {
         const result = await findingService.findImsUserIdsForLoginData(allLoginData[0]);
         assert.deepEqual(result.imsUserIds, ["imsuser-good"]);
         assert.deepEqual(result.imsIdsWithoutImsUsers, []);
+    });
+
+    it("finds IMSs with another spelling of the web URL, but no other ones", async () => {
+        for (const [url, matches] of [
+            [`${GOOD_HOST}/`, true],
+            ["HTTPS://GitLab.example.org:443", true],
+            [`${GOOD_HOST}/group`, false],
+            [`${GOOD_HOST}:8443`, false],
+            ["http://gitlab.example.org", false],
+            ["https://gitlab.example.org.evil.example", false],
+            [null, false],
+        ] as const) {
+            backendImsUsers.get("imsuser-good").ims = ims("ims-good", { "gitlab-url": url });
+            const { imsUserIds } = await findingService.findImsUserIdsForLoginData(allLoginData[0]);
+            assert.deepEqual(imsUserIds, matches ? ["imsuser-good"] : [], `login side: ${url}`);
+            const { token } = await controller.getIMSToken("imsuser-good", "ims-good");
+            assert.equal(token, matches ? "victim-token" : null, `token: ${url}`);
+        }
+        // the backend only compares exactly: the URL must not narrow its result
+        assert.deepEqual(lastImsFilter.templatedFields, []);
     });
 
     describe("sync-others consent (CAN_SYNC_OTHERS)", () => {
