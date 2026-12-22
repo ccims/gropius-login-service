@@ -6,6 +6,7 @@ import { StrategiesService } from "../../model/services/strategies.service.js";
 import { StrategyInstanceService } from "../../model/services/strategy-instance.service.js";
 import { UserLoginDataService } from "../../model/services/user-login-data.service.js";
 import { Context } from "../../util/Context.js";
+import { findExistingLoginData } from "../existing-login-data.js";
 import { cleanToken, TokenCheckError } from "../token-check.js";
 import { type PerformAuthResult, Strategy, type StrategyUpdateAction, type StrategyVariable } from "../Strategy.js";
 import {
@@ -204,9 +205,16 @@ export abstract class ForgeTokenStrategy extends Strategy {
         if (userLoginData == null) {
             return { result: null, returnedState: {}, info: { message: "Token invalid" } };
         }
+        const loginData = await findExistingLoginData(
+            this.loginDataService,
+            strategyInstance,
+            { [this.descriptor.idField]: this.getForgeUserId(userLoginData) },
+            context,
+        );
 
         return {
             result: {
+                loginData,
                 dataActiveLogin: {},
                 dataUserLoginData: userLoginData,
                 mayRegister: true,

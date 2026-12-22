@@ -44,6 +44,14 @@ export class RegisterCallbackService implements NestMiddleware {
         const loginData = await activeLogin.loginInstanceFor;
         if (!loginData) throw new Error("Login data not found for active login");
 
+        // The account may have been linked to an existing user since the registration was started
+        if (await loginData.user) {
+            throw new HttpException(
+                "This account is already linked to a Gropius user. Log in instead.",
+                HttpStatus.BAD_REQUEST,
+            );
+        }
+
         // Check if username is still available
         const usernameCollisions = await this.userService.countBy({ username: data.username });
         if (usernameCollisions > 0) {
