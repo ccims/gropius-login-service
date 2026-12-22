@@ -37,10 +37,6 @@ export interface OAuthRefreshConfig {
      * Send the refresh request as JSON instead of form encoded (documented form for Atlassian)
      */
     jsonBody?: boolean;
-    /**
-     * Fail (transiently) instead of following a redirect of the token endpoint with the credentials
-     */
-    rejectRedirects?: boolean;
 }
 
 /**
@@ -255,7 +251,8 @@ export class OAuthSyncTokenService {
                     Accept: "application/json",
                 },
                 body: config.jsonBody ? JSON.stringify(params) : new URLSearchParams(params),
-                redirect: config.rejectRedirects ? "error" : "follow",
+                // never send the client secret and refresh token to wherever a redirect points
+                redirect: "error",
                 signal: AbortSignal.timeout(30 * 1000),
             });
         } catch (err: any) {

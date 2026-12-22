@@ -166,7 +166,6 @@ export class JiraStrategyService extends StrategyUsingPassport {
                     // Atlassian's answer to a used or revoked refresh token, besides the documented `invalid_grant`
                     additionalPermanentErrors: ["unauthorized_client"],
                     jsonBody: true,
-                    rejectRedirects: true,
                 },
                 rejectedTokens,
             );
