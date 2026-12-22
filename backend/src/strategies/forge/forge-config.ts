@@ -1,5 +1,6 @@
 import type { Schema } from "jtd";
 import { defaultApiUrl, type ForgeType, normalizeBaseUrl, normalizeImsFilterUrls } from "../../util/forge-urls.js";
+import { readTokenOwner } from "../token-check.js";
 
 /**
  * User data of a GitLab / Gitea account, as returned by `<api>/user`
@@ -173,7 +174,8 @@ export function forgeImsUrlConstraints(descriptor: ForgeUrlDescriptor, instanceC
  * @param options `rejectRedirects`: fail instead of following redirects (for credentials in custom headers, which
  *     fetch would forward to another host); `timeoutMs`: request timeout, default 30 s
  * @returns The user, or null if the token is invalid or the response unusable
- * @throws If the instance cannot be reached, redirects (with `rejectRedirects`) or the response is not JSON
+ * @throws If the instance cannot be reached, redirects (with `rejectRedirects`) or the answer says nothing about
+ *     the token
  */
 export async function fetchForgeUser(
     descriptor: ForgeDescriptor,
@@ -191,10 +193,8 @@ export async function fetchForgeUser(
         redirect: options.rejectRedirects ? "error" : "follow",
         signal: AbortSignal.timeout(options.timeoutMs ?? 30 * 1000),
     });
-    if (!response.ok) {
-        return null;
-    }
-    return descriptor.parseUser(await response.json());
+    const user = await readTokenOwner(response);
+    return user && descriptor.parseUser(user);
 }
 
 /**

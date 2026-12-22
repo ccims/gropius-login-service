@@ -1,16 +1,4 @@
-import {
-    Body,
-    Controller,
-    Delete,
-    Get,
-    HttpException,
-    HttpStatus,
-    Logger,
-    Param,
-    Post,
-    Put,
-    UseGuards,
-} from "@nestjs/common";
+import { Body, Controller, Delete, Get, HttpException, HttpStatus, Param, Post, Put, UseGuards } from "@nestjs/common";
 import { CheckLoginServiceAccessTokenGuard } from "../auth/check-login-service-access-token.guard.js";
 import { DefaultReturn } from "../../util/default-return.dto.js";
 import { StrategyInstance } from "../../model/postgres/StrategyInstance.entity.js";
@@ -39,7 +27,6 @@ import { NeedsAdmin } from "../../util/NeedsAdmin.decorator.js";
 @Controller()
 @ApiTags(OpenApiTag.LOGIN_API)
 export class StrategyInstancesController {
-    private readonly logger = new Logger(StrategyInstancesController.name);
     constructor(
         private readonly strategiesService: StrategiesService,
         private readonly strategyInstanceService: StrategyInstanceService,
@@ -177,12 +164,7 @@ export class StrategyInstancesController {
                 HttpStatus.BAD_REQUEST,
             );
         }
-        try {
-            return strategy.createOrUpdateNewInstance(input);
-        } catch (err: any) {
-            this.logger.warn("Error on strategy instance creation", err);
-            throw new HttpException(err.message ?? err, HttpStatus.BAD_REQUEST);
-        }
+        return strategy.createOrUpdateNewInstance(input);
     }
 
     /**

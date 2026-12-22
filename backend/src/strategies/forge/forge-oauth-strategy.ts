@@ -10,6 +10,7 @@ import { StrategyInstanceService } from "../../model/services/strategy-instance.
 import { UserLoginDataService } from "../../model/services/user-login-data.service.js";
 import { Context } from "../../util/Context.js";
 import { checkType } from "../../util/checkType.js";
+import { checkUrl } from "../../util/forge-urls.js";
 import { FlowType, type AuthResult } from "../AuthResult.js";
 import { StrategyUsingPassport } from "../StrategyUsingPassport.js";
 import { OAuthSyncTokenService, oauthActiveLoginDataFromTokenResponse } from "../oauth-sync-token.service.js";
@@ -97,7 +98,7 @@ export abstract class ForgeOAuthStrategy extends StrategyUsingPassport {
             for (const key of ["authorizationUrl", "tokenUrl", "userProfileUrl"]) {
                 const value = checkType(instanceConfig, key, "string", true);
                 if (value) {
-                    new URL(value);
+                    checkUrl(value, key);
                 }
                 instanceConfig[key] = value ?? null;
             }
@@ -157,6 +158,9 @@ export abstract class ForgeOAuthStrategy extends StrategyUsingPassport {
             const urls = this.resolveUrls(strategyInstance);
             const user = await fetchForgeUser(this.descriptor, urls.userProfileUrl, {
                 Authorization: `Bearer ${accessToken}`,
+            }).catch((err: any) => {
+                this.forgeLogger.warn(`Could not load the user profile: ${err?.message ?? err}`);
+                return null;
             });
             if (!user) {
                 return done(null, false, {

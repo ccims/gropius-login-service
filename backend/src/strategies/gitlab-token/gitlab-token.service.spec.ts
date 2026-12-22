@@ -10,6 +10,7 @@ import {
     LOGIN_DATA_ENCRYPTION_KEY_ENV,
     loginDataEncryptionTransformer,
 } from "../../util/login-data-encryption.js";
+import { TokenCheckError } from "../token-check.js";
 
 /**
  * Unified `gitlab-token` strategy: the upstream iPraktikum behaviour (numeric identity, PRIVATE-TOKEN validation
@@ -30,6 +31,7 @@ function strategy(onSave: (data: any) => void = () => {}): GitlabTokenStrategySe
                 onSave(loginData);
                 return loginData;
             },
+            findForStrategyWithDataContaining: async () => [],
         } as any,
     );
 }
@@ -195,6 +197,14 @@ describe("gitlab-token: linking", () => {
                 throw new TypeError("unexpected redirect");
             },
             async () => new Response("not JSON"),
+        ]) {
+            globalThis.fetch = response as any;
+            const body = { token: "fixture-token" };
+            await assert.rejects(gitlabToken.performAuth(UPSTREAM_INSTANCE, undefined, { body }, {}), TokenCheckError);
+            await assert.rejects(gitlabToken.handleAction(data, "update-token", body), TokenCheckError);
+            assert.equal(data.data, original);
+        }
+        for (const response of [
             async () => Response.json(null),
             async () => Response.json({ id: "42", username: "student" }),
             async () => Response.json({ id: 42 }),

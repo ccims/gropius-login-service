@@ -4,6 +4,7 @@ import { ModelModule } from "../model/model.module.js";
 import { TokenService } from "./token.service.js";
 import { BackendUserService } from "./backend-user.service.js";
 import { ImsUserFindingService } from "./ims-user-finding.service.js";
+import { LoginDataDeletionService } from "./login-data-deletion.service.js";
 import { EncryptionService } from "./encryption.service.js";
 import { CodeRedirectService } from "./x-code-redirect.service.js";
 import { ContextInitService } from "./x-context-init.service.js";
@@ -51,6 +52,7 @@ import { LinkCallbackService } from "./x-link-callback.service.js";
         TokenService,
         BackendUserService,
         ImsUserFindingService,
+        LoginDataDeletionService,
         EncryptionService,
         CodeRedirectService,
         ContextInitService,
@@ -74,6 +76,7 @@ import { LinkCallbackService } from "./x-link-callback.service.js";
         TokenService,
         BackendUserService,
         ImsUserFindingService,
+        LoginDataDeletionService,
         EncryptionService,
         CodeRedirectService,
         ContextInitService,

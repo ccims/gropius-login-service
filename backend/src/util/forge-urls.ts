@@ -12,6 +12,7 @@ export type ForgeType = "github" | "gitlab" | "gitea" | "jira";
 /**
  * Trims whitespace and trailing slashes of a URL.
  * Validates that the result is an absolute http(s) URL.
+ * The error messages do not contain the value, as it may contain credentials.
  *
  * @param url The URL to normalize
  * @param name The name of the config value (for error messages)
@@ -26,26 +27,43 @@ export function normalizeBaseUrl(url: string, name = "url"): string {
     try {
         parsed = new URL(trimmed);
     } catch {
-        throw new Error(`${name} is not a valid URL: ${url}`);
+        throw new Error(`${name} is not a valid URL`);
     }
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-        throw new Error(`${name} must be a http(s) URL: ${url}`);
+        throw new Error(`${name} must be a http(s) URL`);
     }
     if (parsed.username || parsed.password || parsed.search || parsed.hash) {
-        throw new Error(`${name} must not contain credentials, a query or a fragment: ${url}`);
+        throw new Error(`${name} must not contain credentials, a query or a fragment`);
     }
     return trimmed;
 }
 
 /**
+ * Validates an optional URL of an instance config that may have any form (e.g. a query)
+ *
+ * @param url The value; null, undefined and empty are accepted
+ * @param name The name of the config value (for the error message, which does not contain the value)
+ * @throws Error if the value is not a valid URL
+ */
+export function checkUrl(url: string | null | undefined, name: string): void {
+    if (url && !URL.canParse(url)) {
+        throw new Error(`${name} is not a valid URL`);
+    }
+}
+
+/**
  * Normalizes a URL for comparing two URLs that should point to the same place:
- * scheme and host lower case (done by `URL`), default ports removed, no trailing slash, no fragment.
+ * scheme and host lower case (done by `URL`), default ports removed, no trailing slash.
+ * Values that other URL parsers may read differently (whitespace, backslash) or with a fragment are not accepted.
  *
  * @param url The URL
  * @returns The normalized URL, or null if the value is not an absolute http(s) URL
  */
 export function normalizeUrlForComparison(url: unknown): string | null {
     if (typeof url !== "string" || url.trim().length == 0) {
+        return null;
+    }
+    if (/[\s\\#]/.test(url.trim())) {
         return null;
     }
     let parsed: URL;
@@ -60,6 +78,24 @@ export function normalizeUrlForComparison(url: unknown): string | null {
     }
     const path = parsed.pathname.replace(/\/+$/, "");
     return `${parsed.protocol}//${parsed.host}${path}${parsed.search}`;
+}
+
+/**
+ * Whether an IMS templated field holds the web or API URL of the IMS
+ *
+ * @param field The name of the templated field, e.g. `jira-url`, `gitlab-api-url` or the legacy `graphql-url`
+ */
+export function isImsUrlField(field: string): boolean {
+    return field === "graphql-url" || /^(github|gitlab|gitea|jira)(-api)?-url$/.test(field);
+}
+
+/**
+ * Whether two values of a URL field ({@link isImsUrlField}) are the same URL, see {@link normalizeUrlForComparison}.
+ * Another host, scheme, port or path is another URL.
+ */
+export function isSameImsUrl(actual: unknown, expected: unknown): boolean {
+    const normalizedActual = normalizeUrlForComparison(actual);
+    return normalizedActual != null && normalizedActual === normalizeUrlForComparison(expected);
 }
 
 /**
@@ -82,8 +118,7 @@ export function imsUrlsMatch(imsTemplatedValues: object, requiredUrls: Record<st
         if (actual === null || actual === undefined || actual === "") {
             continue;
         }
-        const normalizedActual = normalizeUrlForComparison(actual);
-        if (normalizedActual == null || normalizedActual !== normalizeUrlForComparison(expected)) {
+        if (!isSameImsUrl(actual, expected)) {
             return false;
         }
     }
@@ -147,8 +182,7 @@ export function githubUrlsFromGraphqlUrl(graphqlUrl: string): { baseUrl: string;
 
 /**
  * Normalizes the forge URL entries (`<type>-url`, `<type>-api-url` for github/gitlab/gitea/jira) of an
- * `imsTemplatedFieldsFilter` by removing trailing slashes, as the sync stores these IMS templated fields
- * without trailing slash and the matching is an exact comparison.
+ * `imsTemplatedFieldsFilter` by removing trailing slashes.
  * Other keys (e.g. the legacy `graphql-url`) are left untouched to not break existing matches.
  *
  * @param filter The filter to normalize. Is not modified.
@@ -157,7 +191,7 @@ export function githubUrlsFromGraphqlUrl(graphqlUrl: string): { baseUrl: string;
 export function normalizeImsFilterUrls(filter: object): object {
     const result = {};
     for (const [key, value] of Object.entries(filter)) {
-        if (/^(github|gitlab|gitea|jira)(-api)?-url$/.test(key) && typeof value === "string") {
+        if (isImsUrlField(key) && key !== "graphql-url" && typeof value === "string") {
             result[key] = value.trim().replace(/\/+$/, "");
         } else {
             result[key] = value;

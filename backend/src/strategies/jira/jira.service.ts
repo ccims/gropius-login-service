@@ -10,7 +10,7 @@ import { StrategyUsingPassport } from "../StrategyUsingPassport.js";
 import { JwtService } from "@nestjs/jwt";
 import { UserLoginData } from "../../model/postgres/UserLoginData.entity.js";
 import { checkType } from "../../util/checkType.js";
-import { normalizeUrlForComparison } from "../../util/forge-urls.js";
+import { checkUrl, normalizeUrlForComparison } from "../../util/forge-urls.js";
 import { OAuthSyncTokenService, oauthActiveLoginDataFromTokenResponse } from "../oauth-sync-token.service.js";
 import {
     censoredJiraUrlConfig,
@@ -138,9 +138,7 @@ export class JiraStrategyService extends StrategyUsingPassport {
                 process.env.GROPIUS_OAUTH_CLIENT_SECRET,
             );
             for (const key of ["authorizationUrl", "tokenUrl", "cloudIdUrl", "userProfileUrl"]) {
-                if (resultingConfig[key]) {
-                    new URL(resultingConfig[key]);
-                }
+                checkUrl(resultingConfig[key], key);
             }
         } catch (err: any) {
             throw new Error("Instance config for jira instance invalid: " + err.message);

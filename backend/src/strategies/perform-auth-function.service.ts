@@ -9,6 +9,7 @@ import { Strategy } from "./Strategy.js";
 import { OAuthHttpException } from "../errors/OAuthHttpException.js";
 import { AuthException } from "../errors/AuthException.js";
 import { Context } from "../util/Context.js";
+import { LINKED_TO_OTHER_USER_MESSAGE } from "../backend-services/backend-user.service.js";
 
 /**
  * Keys of login data / active login data that hold credentials and must not be logged
@@ -98,6 +99,28 @@ export class PerformAuthFunctionService {
         return this.createActiveLogin(instance, authResult.dataActiveLogin, authResult.loginData, false);
     }
 
+    /**
+     * The user links an account that is already known: stores the new credentials in the existing login data.
+     * Only here an existing account can (again) be allowed to be used by the sync, if the user asks for it.
+     */
+    private async linkExistingAccount(
+        authResult: AuthResult,
+        context: Context,
+        instance: StrategyInstance,
+        strategy: Strategy,
+    ): Promise<ActiveLogin> {
+        const loginData = authResult.loginData;
+        const owner = await loginData.user;
+        if (owner && owner.id !== context.auth.getUserId()) {
+            throw new AuthException(LINKED_TO_OTHER_USER_MESSAGE, instance.id);
+        }
+        // new object: TypeORM only writes (and encrypts) changed jsonb values
+        loginData.data = { ...loginData.data, ...authResult.dataUserLoginData };
+        await this.userLoginDataService.save(loginData);
+        const supportsSync = strategy.canSync && context.flow.getType() == FlowType.REGISTER_WITH_SYNC;
+        return this.createActiveLogin(instance, authResult.dataActiveLogin, loginData, supportsSync);
+    }
+
     private async continueExistingRegistration(
         authResult: AuthResult,
         instance: StrategyInstance,
@@ -144,6 +167,9 @@ export class PerformAuthFunctionService {
                         flowType == FlowType.REGISTER_WITH_SYNC ||
                         wantsToDoImplicitRegister
                     ) {
+                        if (wantsToDoImplicitRegister) {
+                            context.flow.setVia("register");
+                        }
                         return this.continueExistingRegistration(
                             authResult,
                             instance,
@@ -155,12 +181,21 @@ export class PerformAuthFunctionService {
                             "For these credentials a registration process is still running. Complete (or restart) the registration before logging in",
                         );
                     }
-                case LoginState.BLOCKED:
-                    throw new OAuthHttpException(
-                        "server_error",
-                        "The login to this account using this specific strategy instance was blocked by the administrator.",
-                    );
+                case LoginState.BLOCKED: {
+                    const message =
+                        "The login to this account using this specific strategy instance was blocked by the administrator.";
+                    if (context.flow.isLinkFlow()) {
+                        throw new AuthException(message, instance.id);
+                    }
+                    throw new OAuthHttpException("server_error", message);
+                }
                 case LoginState.VALID:
+                    if (context.flow.isLinkFlow()) {
+                        return this.linkExistingAccount(authResult, context, instance, strategy);
+                    }
+                    if (flowType != FlowType.LOGIN) {
+                        throw new AuthException("This account is already registered. Log in instead.", instance.id);
+                    }
                     return this.loginExistingUser(authResult, instance);
             }
         } else {
@@ -170,6 +205,10 @@ export class PerformAuthFunctionService {
                     throw new OAuthHttpException("server_error", "Invalid user credentials.");
                 }
 
+                if (wantsToDoImplicitRegister) {
+                    // continue with the registration form instead of the login
+                    context.flow.setVia("register");
+                }
                 return this.registerNewUser(authResult, instance, flowType == FlowType.REGISTER_WITH_SYNC);
             } else if (flowType == FlowType.LOGIN && !wantsToDoImplicitRegister) {
                 throw new AuthException(authResult.noRegisterMessage ?? "Invalid user credentials.", instance.id);

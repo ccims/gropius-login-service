@@ -1,6 +1,7 @@
 import type { Schema } from "jtd";
 import { normalizeUrlForComparison } from "../../util/forge-urls.js";
 import { combineURL } from "../../util/utils.js";
+import { readTokenOwner } from "../token-check.js";
 import {
     checkAndExtendForgeConfig,
     type ForgeUrlDescriptor,
@@ -93,24 +94,13 @@ export function toJiraId(value: unknown): string | undefined {
 }
 
 /**
- * Checks and trims a token submitted by the user.
- *
- * @returns The token, or null if it cannot be one (also keeps values that `fetch` rejects, and quotes in its
- *     error message, out of request headers)
- */
-export function cleanJiraToken(token: unknown): string | null {
-    const trimmed = typeof token === "string" ? token.trim() : "";
-    return /^[\x21-\x7e]+$/.test(trimmed) ? trimmed : null;
-}
-
-/**
  * Loads the user a token belongs to (`GET <api>/rest/api/2/myself`).
  * Redirects are rejected, as the credential must not be sent anywhere else.
  *
  * @param instanceConfig The instance config
  * @param authorization The value of the `Authorization` header
  * @returns The JSON of the user, or null if Jira does not accept the token
- * @throws If Jira cannot be reached, redirects, or the answer is not JSON
+ * @throws If Jira cannot be reached, redirects, or the answer says nothing about the token
  */
 export async function fetchJiraMyself(instanceConfig: object, authorization: string): Promise<any> {
     const response = await fetch(combineURL("rest/api/2/myself", resolveJiraUrls(instanceConfig).apiUrl), {
@@ -123,8 +113,5 @@ export async function fetchJiraMyself(instanceConfig: object, authorization: str
         redirect: "error",
         signal: AbortSignal.timeout(15 * 1000),
     });
-    if (!response.ok) {
-        return null;
-    }
-    return response.json();
+    return readTokenOwner(response);
 }

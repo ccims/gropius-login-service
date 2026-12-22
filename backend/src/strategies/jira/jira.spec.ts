@@ -17,6 +17,7 @@ import { JiraTokenCloudStrategyService } from "../jira-token-cloud/jira-token-cl
 import { JiraTokenDatacenterStrategyService } from "../jira-token-datacenter/jira-token-datacenter.service.js";
 import { OAuthSyncTokenService } from "../oauth-sync-token.service.js";
 import type { Strategy } from "../Strategy.js";
+import { TokenCheckError } from "../token-check.js";
 import { JiraStrategyService } from "./jira.service.js";
 
 /**
@@ -282,9 +283,12 @@ describe("Jira token strategies", () => {
     it("fails safe for unusable answers, unreachable sites and malformed tokens", async () => {
         const answers = [
             () => new Response(null, { status: 401 }),
-            () => new Response("<html>login</html>"),
             () => Response.json(null),
             () => Response.json({ displayName: "no id" }),
+        ];
+        const answersWithoutResult = [
+            () => new Response("<html>login</html>"),
+            () => new Response(null, { status: 503 }),
             () => {
                 throw new TypeError("fetch failed");
             },
@@ -293,6 +297,10 @@ describe("Jira token strategies", () => {
             for (const answer of answers) {
                 globalThis.fetch = (async () => answer()) as any;
                 assert.equal((await authenticate(type, withJiraUrl(CLOUD), cloudBody)).result, null);
+            }
+            for (const answer of answersWithoutResult) {
+                globalThis.fetch = (async () => answer()) as any;
+                await assert.rejects(authenticate(type, withJiraUrl(CLOUD), cloudBody), TokenCheckError);
             }
             globalThis.fetch = (async () => assert.fail("must not be requested")) as any;
             for (const token of [undefined, "", "  ", "a\nb", ["a"]]) {
@@ -620,7 +628,7 @@ describe("Jira strategies: redirects (real HTTP)", () => {
         const body = { email: "bot@example.org", token: "t" };
         for (const type of ["jira-token-cloud", "jira-token-datacenter"]) {
             const inst = instance(type, withJiraUrl(`${jira}/jira`));
-            assert.equal((await strategy(type).performAuth(inst, undefined, { body }, {})).result, null);
+            await assert.rejects(strategy(type).performAuth(inst, undefined, { body }, {}), TokenCheckError);
         }
         const inst = instance("jira", {
             ...withJiraUrl(CLOUD),

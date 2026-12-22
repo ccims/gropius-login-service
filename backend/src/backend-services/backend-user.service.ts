@@ -8,6 +8,9 @@ import { UserLoginDataImsUser } from "../model/postgres/UserLoginDataImsUser.ent
 import { ActiveLoginService } from "../model/services/active-login.service.js";
 import { LoginUserService } from "../model/services/login-user.service.js";
 import { UserLoginDataService } from "../model/services/user-login-data.service.js";
+import { AuthException } from "../errors/AuthException.js";
+import { parse } from "graphql";
+import type { TypedDocumentNode } from "@graphql-typed-document-node/core";
 
 export interface CreateUserInput {
     username: string;
@@ -63,6 +66,51 @@ const setImsUserLinkMutation = graphql(`
         }
     }
 `);
+
+/**
+ * The GropiusUser an IMSUser is linked to. Typed by hand, as it is not part of the generated client.
+ */
+const getImsUserLinkQuery: TypedDocumentNode<
+    { node: { __typename: string; gropiusUser?: { id: string } | null } | null },
+    { imsUserId: string }
+> = parse(`
+    query getImsUserLink($imsUserId: ID!) {
+        node(id: $imsUserId) {
+            __typename
+            ... on IMSUser {
+                id
+                gropiusUser {
+                    __typename
+                    id
+                }
+            }
+        }
+    }
+`);
+
+/**
+ * Removes the link of an IMSUser to its GropiusUser. Typed by hand, as it is not part of the generated client.
+ */
+const removeImsUserLinkMutation: TypedDocumentNode<
+    { updateIMSUser: { imsUser: { id: string } } },
+    { imsUserId: string }
+> = parse(`
+    mutation removeImsUserLink($imsUserId: ID!) {
+        updateIMSUser(input: { id: $imsUserId, gropiusUser: null }) {
+            __typename
+            imsUser {
+                __typename
+                id
+            }
+        }
+    }
+`);
+
+/**
+ * Shown to a user who links an account that belongs to somebody else. Does not say to whom.
+ */
+export const LINKED_TO_OTHER_USER_MESSAGE =
+    "This account is already linked to another Gropius user. Remove it there before linking it here.";
 
 @Injectable()
 export class BackendUserService {
@@ -199,6 +247,24 @@ export class BackendUserService {
         });
     }
 
+    /**
+     * @param imsUserId The neo4j id of an IMSUser
+     * @returns The neo4j id of the GropiusUser it is linked to, null if there is none or the IMSUser does not exist
+     */
+    async getGropiusUserIdOfImsUser(imsUserId: string): Promise<string | null> {
+        const { node } = await this.graphqlService.request(getImsUserLinkQuery, { imsUserId });
+        return node?.gropiusUser?.id ?? null;
+    }
+
+    /**
+     * Removes the link of an IMSUser to its GropiusUser
+     *
+     * @param imsUserId The neo4j id of the IMSUser
+     */
+    async unlinkImsUser(imsUserId: string): Promise<void> {
+        await this.graphqlService.request(removeImsUserLinkMutation, { imsUserId });
+    }
+
     async linkAllImsUsersToGropiusUser(loginUser: LoginUser, loginData: UserLoginData) {
         if (!loginUser.neo4jId) {
             throw new Error("User without neo4jId: " + loginUser.id);
@@ -227,11 +293,17 @@ export class BackendUserService {
 
     /**
      * Helper function performing tha actual linking of login data with user.
+     *
+     * @throws {AuthException} If the login data belongs to another user
      */
     public async linkAccountToUser(
         userToLinkTo: LoginUser,
         loginData: UserLoginData,
     ): Promise<{ loggedInUser: LoginUser; loginData: UserLoginData }> {
+        const owner = await loginData.user;
+        if (owner && owner.id !== userToLinkTo.id) {
+            throw new AuthException(LINKED_TO_OTHER_USER_MESSAGE, (await loginData.strategyInstance).id);
+        }
         if (loginData.state == LoginState.WAITING_FOR_REGISTER) {
             loginData.state = LoginState.VALID;
         }
