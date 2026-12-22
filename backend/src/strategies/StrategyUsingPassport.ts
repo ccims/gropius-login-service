@@ -76,7 +76,7 @@ export abstract class StrategyUsingPassport extends Strategy {
                     } else {
                         let returnedState: PerformAuthState = {};
 
-                        const stateToken = info.state || req.query?.state;
+                        const stateToken = info?.state || req.query?.state;
                         if (stateToken) {
                             let statePayload: PerformAuthState;
                             try {

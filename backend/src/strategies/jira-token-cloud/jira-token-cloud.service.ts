@@ -7,10 +7,10 @@ import { StrategyInstanceService } from "../../model/services/strategy-instance.
 import { UserLoginData } from "../../model/postgres/UserLoginData.entity.js";
 import { UserLoginDataService } from "../../model/services/user-login-data.service.js";
 import { Context } from "../../util/Context.js";
+import { cleanToken, TokenCheckError } from "../token-check.js";
 import {
     censoredJiraUrlConfig,
     checkAndExtendJiraConfig,
-    cleanJiraToken,
     fetchJiraMyself,
     jiraImsUrlConstraints,
     jiraUrlConfigSchema,
@@ -143,31 +143,32 @@ export class JiraTokenCloudStrategyService extends Strategy {
      * @param token The API token
      * @param email The email of the Atlassian account
      * @param strategyInstance The strategy instance (defines the URL of the site)
-     * @returns The login data data, or null if the credentials are invalid or could not be validated
+     * @returns The login data data, or null if the credentials are invalid
+     * @throws {TokenCheckError} If Jira could not be asked
      */
     private async getUserData(
         token: unknown,
         email: unknown,
         strategyInstance: StrategyInstance,
     ): Promise<JiraCloudLoginData | null> {
-        const cleanToken = cleanJiraToken(token);
+        const jiraToken = cleanToken(token);
         const cleanEmail = typeof email === "string" ? email.trim() : "";
-        if (!cleanToken || !cleanEmail) {
+        if (!jiraToken || !cleanEmail) {
             return null;
         }
-        const credentials = Buffer.from(`${cleanEmail}:${cleanToken}`, "utf8").toString("base64");
+        const credentials = Buffer.from(`${cleanEmail}:${jiraToken}`, "utf8").toString("base64");
         let userData: any;
         try {
             userData = await fetchJiraMyself(strategyInstance.instanceConfig, `Basic ${credentials}`);
         } catch (err: any) {
             this.logger.warn(`Could not validate a Jira API token: ${err?.message ?? err}`);
-            return null;
+            throw new TokenCheckError("Jira");
         }
         const jiraId = toJiraId(userData?.accountId);
         if (!jiraId) {
             return null;
         }
-        return { jira_id: jiraId, displayName: userData.displayName, email: cleanEmail, token: cleanToken };
+        return { jira_id: jiraId, displayName: userData.displayName, email: cleanEmail, token: jiraToken };
     }
 
     override async performAuth(

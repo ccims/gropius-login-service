@@ -7,10 +7,10 @@ import { StrategyInstanceService } from "../../model/services/strategy-instance.
 import { UserLoginData } from "../../model/postgres/UserLoginData.entity.js";
 import { UserLoginDataService } from "../../model/services/user-login-data.service.js";
 import { Context } from "../../util/Context.js";
+import { cleanToken, TokenCheckError } from "../token-check.js";
 import {
     censoredJiraUrlConfig,
     checkAndExtendJiraConfig,
-    cleanJiraToken,
     fetchJiraMyself,
     jiraImsUrlConstraints,
     jiraUrlConfigSchema,
@@ -128,22 +128,23 @@ export class JiraTokenDatacenterStrategyService extends Strategy {
      *
      * @param token The personal access token
      * @param strategyInstance The strategy instance (defines the URL of the instance)
-     * @returns The login data data, or null if the token is invalid or could not be validated
+     * @returns The login data data, or null if the token is invalid
+     * @throws {TokenCheckError} If Jira could not be asked
      */
     private async getUserData(
         token: unknown,
         strategyInstance: StrategyInstance,
     ): Promise<JiraDatacenterLoginData | null> {
-        const cleanToken = cleanJiraToken(token);
-        if (!cleanToken) {
+        const jiraToken = cleanToken(token);
+        if (!jiraToken) {
             return null;
         }
         let userData: any;
         try {
-            userData = await fetchJiraMyself(strategyInstance.instanceConfig, `Bearer ${cleanToken}`);
+            userData = await fetchJiraMyself(strategyInstance.instanceConfig, `Bearer ${jiraToken}`);
         } catch (err: any) {
             this.logger.warn(`Could not validate a Jira personal access token: ${err?.message ?? err}`);
-            return null;
+            throw new TokenCheckError("Jira");
         }
         const jiraId = toJiraId(userData?.key);
         if (!jiraId) {
@@ -154,7 +155,7 @@ export class JiraTokenDatacenterStrategyService extends Strategy {
             username: userData.name,
             displayName: userData.displayName,
             email: userData.emailAddress,
-            token: cleanToken,
+            token: jiraToken,
         };
     }
 

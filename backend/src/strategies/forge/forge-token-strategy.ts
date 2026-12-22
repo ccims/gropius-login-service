@@ -6,6 +6,7 @@ import { StrategiesService } from "../../model/services/strategies.service.js";
 import { StrategyInstanceService } from "../../model/services/strategy-instance.service.js";
 import { UserLoginDataService } from "../../model/services/user-login-data.service.js";
 import { Context } from "../../util/Context.js";
+import { cleanToken, TokenCheckError } from "../token-check.js";
 import { type PerformAuthResult, Strategy, type StrategyUpdateAction, type StrategyVariable } from "../Strategy.js";
 import {
     checkAndExtendForgeConfig,
@@ -163,13 +164,14 @@ export abstract class ForgeTokenStrategy extends Strategy {
      *
      * @param token The personal access token
      * @param strategyInstance The strategy instance (defines the URL of the instance)
-     * @returns The login data data, or null if the token is invalid or could not be validated
+     * @returns The login data data, or null if the token is invalid
+     * @throws {TokenCheckError} If the instance could not be asked
      */
     private async getUserData(token: string, strategyInstance: StrategyInstance): Promise<Record<string, any> | null> {
-        if (typeof token !== "string" || token.trim().length == 0) {
+        const trimmedToken = cleanToken(token);
+        if (!trimmedToken) {
             return null;
         }
-        const trimmedToken = token.trim();
         let apiUrl: string;
         let user: ForgeUser | null;
         try {
@@ -181,7 +183,7 @@ export abstract class ForgeTokenStrategy extends Strategy {
             });
         } catch (err: any) {
             this.forgeLogger.warn(`Could not validate token at ${apiUrl ?? "?"}/user: ${err?.message ?? err}`);
-            return null;
+            throw new TokenCheckError(this.descriptor.productName);
         }
         if (!user) {
             return null;

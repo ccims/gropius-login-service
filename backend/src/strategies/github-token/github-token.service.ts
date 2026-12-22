@@ -1,4 +1,4 @@
-import { HttpException, HttpStatus, Injectable } from "@nestjs/common";
+import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
 import { type PerformAuthResult, Strategy, type StrategyUpdateAction, type StrategyVariable } from "../Strategy.js";
 import { StrategyInstance } from "../../model/postgres/StrategyInstance.entity.js";
 import type { Schema } from "jtd";
@@ -7,6 +7,7 @@ import { StrategyInstanceService } from "../../model/services/strategy-instance.
 import { UserLoginData } from "../../model/postgres/UserLoginData.entity.js";
 import { UserLoginDataService } from "../../model/services/user-login-data.service.js";
 import { Context } from "../../util/Context.js";
+import { cleanToken, readTokenOwner, TokenCheckError } from "../token-check.js";
 import {
     checkAndExtendGithubConfig,
     githubImsFilterSchema,
@@ -17,6 +18,8 @@ import {
 
 @Injectable()
 export class GithubTokenStrategyService extends Strategy {
+    private readonly logger = new Logger(GithubTokenStrategyService.name);
+
     constructor(
         strategiesService: StrategiesService,
         strategyInstanceService: StrategyInstanceService,
@@ -122,6 +125,14 @@ export class GithubTokenStrategyService extends Strategy {
         };
     }
 
+    /**
+     * Validates the token and returns the login data for it.
+     *
+     * @param token The personal access token
+     * @param strategyInstance The strategy instance (defines the URL of the instance)
+     * @returns The login data data, or null if the token is invalid
+     * @throws {TokenCheckError} If GitHub could not be asked
+     */
     private async getUserData(
         token: string,
         strategyInstance: StrategyInstance,
@@ -133,34 +144,31 @@ export class GithubTokenStrategyService extends Strategy {
         email: string;
         token: string;
     } | null> {
-        if (typeof token !== "string" || token.trim().length == 0) {
+        const githubToken = cleanToken(token);
+        if (!githubToken) {
             return null;
         }
         // REST works the same for github.com (https://api.github.com/user)
         // and GitHub Enterprise Server (https://HOST/api/v3/user)
         const { apiUrl } = resolveGithubUrls(strategyInstance.instanceConfig);
-        let response: Response;
+        let userData: any;
         try {
-            response = await fetch(`${apiUrl}/user`, {
+            const response = await fetch(`${apiUrl}/user`, {
                 method: "GET",
                 headers: {
-                    Authorization: `Bearer ${token.trim()}`,
+                    Authorization: `Bearer ${githubToken}`,
                     Accept: "application/vnd.github+json",
                     "User-Agent": "gropius-login-service",
                 },
                 signal: AbortSignal.timeout(30 * 1000),
             });
-        } catch {
-            return null;
+            userData = await readTokenOwner(response);
+        } catch (err: any) {
+            this.logger.warn(`Could not validate token at ${apiUrl}/user: ${err?.message ?? err}`);
+            throw new TokenCheckError("GitHub");
         }
-
-        if (!response.ok) {
-            return null;
-        }
-
-        const userData = await response.json();
         const githubId = toGithubId(userData?.id);
-        if (githubId === undefined || !userData.login) {
+        if (githubId === undefined || !userData?.login) {
             return null;
         }
 
@@ -170,7 +178,7 @@ export class GithubTokenStrategyService extends Strategy {
             username: userData.login,
             displayName: userData.name ?? userData.login,
             email: userData.email ?? undefined,
-            token: token.trim(),
+            token: githubToken,
         };
     }
 

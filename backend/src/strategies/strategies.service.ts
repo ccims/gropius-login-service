@@ -11,6 +11,7 @@ import { AuthException } from "../errors/AuthException.js";
 import { Context } from "../util/Context.js";
 import { ActiveLogin } from "../model/postgres/ActiveLogin.entity.js";
 import { compareTimeSafe } from "../util/utils.js";
+import { TokenCheckError } from "./token-check.js";
 
 @Injectable()
 export class StrategiesService {
@@ -67,7 +68,9 @@ export class StrategiesService {
         const strategy = this.strategiesRepository.getStrategyByName(instance.type);
         req.context.flow.setStrategy(strategy);
 
-        const result = await strategy.performAuth(instance, req.context, req, res);
+        const result = await strategy.performAuth(instance, req.context, req, res).catch((err: any) => {
+            throw err instanceof TokenCheckError ? new AuthException(err.message, instance.id) : err;
+        });
 
         if (strategy.needsRedirectFlow) {
             if (!compareTimeSafe(result.returnedState.csrf, req.context.auth.getCSRF())) {
@@ -81,10 +84,11 @@ export class StrategiesService {
 
         const authResult = result.result;
         if (!authResult) {
-            throw new AuthException(
-                result.info?.message?.toString() || JSON.stringify(result.info) || "Login unsuccessfully",
-                instance.id,
-            );
+            const defaultMessage =
+                req.query?.error === "access_denied"
+                    ? "The access was denied. To use this account, you have to allow the access."
+                    : "Login unsuccessful";
+            throw new AuthException(result.info?.message?.toString() || defaultMessage, instance.id);
         }
 
         const functionError = this.performAuthFunctionService.checkFunctionIsAllowed(req.context, instance, strategy);
