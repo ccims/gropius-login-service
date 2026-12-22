@@ -20,9 +20,9 @@ describe("LoginDataCipher", () => {
         const data = {
             username: "u",
             gitlab_id: "7",
-            token: "pat",
-            accessToken: "at",
-            refreshToken: "rt",
+            token: "personal-access-token",
+            accessToken: "oauth-access-token",
+            refreshToken: "oauth-refresh-token",
             expiresAt: "2030-01-01T00:00:00Z",
         };
         const stored = cipher.encryptSecrets(data);
@@ -34,7 +34,7 @@ describe("LoginDataCipher", () => {
         assert.equal(stored.gitlab_id, "7");
         assert.equal(stored.expiresAt, data.expiresAt);
         // the entity value is not modified
-        assert.equal(data.token, "pat");
+        assert.equal(data.token, "personal-access-token");
         assert.deepEqual(cipher.decryptSecrets(stored), data);
     });
 
