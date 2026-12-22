@@ -161,6 +161,7 @@ export class GithubTokenStrategyService extends Strategy {
                     Accept: "application/vnd.github+json",
                     "User-Agent": "gropius-login-service",
                 },
+                redirect: "error",
                 signal: AbortSignal.timeout(30 * 1000),
             });
             userData = await readTokenOwner(response);
