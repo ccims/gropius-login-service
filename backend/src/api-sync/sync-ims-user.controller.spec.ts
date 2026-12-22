@@ -2,12 +2,14 @@
 import "../model/model.module.js";
 import { beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { HttpException } from "@nestjs/common";
 import { SyncImsUserController } from "./sync-ims-user.controller.js";
 import { ImsUserFindingService } from "../backend-services/ims-user-finding.service.js";
 import { StrategiesService } from "../model/services/strategies.service.js";
 import { GitlabTokenStrategyService } from "../strategies/gitlab-token/gitlab-token.service.js";
 import { checkAndExtendForgeConfig, GITLAB_DESCRIPTOR } from "../strategies/forge/forge-config.js";
+import { LoginDataCipher } from "../util/login-data-encryption.js";
 import { LoginState, UserLoginData } from "../model/postgres/UserLoginData.entity.js";
 import { StrategyInstance } from "../model/postgres/StrategyInstance.entity.js";
 
@@ -78,7 +80,7 @@ describe("SyncImsUserController.getIMSToken", () => {
         } as any;
         new GitlabTokenStrategyService(strategiesService, strategyInstanceService, loginDataService);
 
-        // an Error stands for a login data that cannot be loaded (e.g. not decryptable)
+        // an Error stands for a login data that cannot be loaded
         const loadLinkedLoginData = async (neo4jId: string) => {
             const linked = imsUserLinks.get(neo4jId) ?? null;
             if (linked instanceof Error) {
@@ -238,12 +240,22 @@ describe("SyncImsUserController.getIMSToken", () => {
         assert.equal(result.token, null);
     });
 
-    it("fails closed without throwing if the login data cannot be loaded (e.g. not decryptable)", async () => {
+    it("fails closed without throwing if the login data cannot be loaded", async () => {
         imsUserLinks.set("imsuser-good", new Error('Could not decrypt login data field "token"'));
         const result = await controller.getIMSToken("imsuser-good", "ims-good");
         assert.equal(result.token, null);
         assert.equal(result.isImsUserKnown, true);
         assert.match(result.message, /Could not load the login data/);
+    });
+
+    it("says that the token cannot be decrypted", async () => {
+        const encrypted = new LoginDataCipher(randomBytes(32)).encryptSecrets(allLoginData[0].data);
+        allLoginData[0].data = new LoginDataCipher(randomBytes(32)).decryptSecrets(encrypted);
+        const result = await controller.getIMSToken("imsuser-good", "ims-good");
+        assert.equal(result.token, null);
+        assert.equal(result.isImsUserKnown, true);
+        assert.match(result.message, /cannot be decrypted/);
+        assert.ok(!JSON.stringify(result).includes(encrypted.token));
     });
 
     it("logs a failed login data load once, without an unhandled rejection (L-1)", async () => {
