@@ -27,7 +27,7 @@ import type { Response } from "express";
 import { CheckAuthAccessTokenGuard } from "./check-auth-access-token.guard.js";
 import { StrategiesService } from "../model/services/strategies.service.js";
 import { DefaultReturn } from "../util/default-return.dto.js";
-import { ActiveLoginService } from "../model/services/active-login.service.js";
+import { LoginDataDeletionService } from "../backend-services/login-data-deletion.service.js";
 
 @Controller("update-action")
 @ApiTags(OpenApiTag.INTERNAL_API)
@@ -37,7 +37,7 @@ export class UpdateActionController {
         private readonly backendUserService: BackendUserService,
         private readonly loginDataService: UserLoginDataService,
         private readonly strategyService: StrategiesService,
-        private readonly activeLoginService: ActiveLoginService,
+        private readonly loginDataDeletionService: LoginDataDeletionService,
     ) {}
 
     @Post(":id/delete")
@@ -49,21 +49,12 @@ export class UpdateActionController {
     })
     @ApiNotFoundResponse({ description: "If no login data with the given id are found" })
     @ApiBadRequestResponse({ description: "If any of the input values are invalid" })
-    @ApiBadRequestResponse({ description: "If only one login data exists" })
+    @ApiBadRequestResponse({ description: "If it is the only login data the user can log in with" })
     @ApiBearerAuth()
     async deleteAction(@Param("id") id: string, @Res({ passthrough: true }) res: Response) {
         const loginData = await this.getLoginData(id, res);
 
-        const loginDataCount = await this.loginDataService.countBy({
-            user: { id: (await loginData.user).id },
-            strategyInstance: { isLoginActive: true },
-        });
-        if (loginDataCount == 1) {
-            throw new HttpException(`Can't delete the only login-capable login data of a user`, HttpStatus.BAD_REQUEST);
-        }
-
-        await this.activeLoginService.delete({ loginInstanceFor: { id: loginData.id } });
-        await this.loginDataService.delete({ id: loginData.id });
+        await this.loginDataDeletionService.delete(loginData);
 
         return new DefaultReturn("delete");
     }
@@ -99,7 +90,7 @@ export class UpdateActionController {
         }
 
         const loggedInUser = (res.locals.state as ApiStateData).loggedInUser;
-        if (loggedInUser.id != (await loginData.user).id) {
+        if (loggedInUser.id != (await loginData.user)?.id) {
             const isAdmin = await this.backendUserService.checkIsUserAdmin(loggedInUser);
             if (!isAdmin) {
                 throw new UnauthorizedException(undefined, "Not sufficient permission to request non self");
