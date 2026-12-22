@@ -23,6 +23,7 @@ import { StrategiesService } from "../../model/services/strategies.service.js";
 import { StrategyInstanceService } from "../../model/services/strategy-instance.service.js";
 import { UserLoginDataService } from "../../model/services/user-login-data.service.js";
 import { checkType } from "../../util/checkType.js";
+import { checkUrl } from "../../util/forge-urls.js";
 import { Context, type PasskeyChallenge } from "../../util/Context.js";
 import { now } from "../../util/utils.js";
 import { FlowType } from "../AuthResult.js";
@@ -224,8 +225,7 @@ export class PasskeyStrategyService extends Strategy {
         }
 
         for (const origin of this.splitOrigins(resultingConfig["origin"])) {
-            // throws if the origin is not a valid URL
-            new URL(origin);
+            checkUrl(origin, "origin");
         }
 
         return super.checkAndExtendInstanceConfig(resultingConfig);

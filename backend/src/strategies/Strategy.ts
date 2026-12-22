@@ -1,3 +1,4 @@
+import { HttpException, HttpStatus } from "@nestjs/common";
 import { CreateStrategyInstanceInput } from "../api-login/strategy/dto/create-strategy-instance.dto.js";
 import { UpdateStrategyInstanceInput } from "../api-login/strategy/dto/update-strategy-instance.dto.js";
 import { StrategyInstance } from "../model/postgres/StrategyInstance.entity.js";
@@ -77,7 +78,8 @@ export abstract class Strategy {
      *
      * @param instanceConfig The config object to check for validity
      * @return The instance config in the way as it should be insterted in the instance
-     * @throws Any error/exception if the instance config was invalid and no instance may be crated
+     * @throws Any error/exception if the instance config was invalid and no instance may be crated.
+     *     The message is returned to the admin: it must not contain values, as they may be secret
      */
     protected checkAndExtendInstanceConfig(instanceConfig: object): object {
         if (this.canSync) {
@@ -152,7 +154,11 @@ export abstract class Strategy {
         }
         let resultingInstanceConfig: object;
         if (createNew || input.instanceConfig) {
-            resultingInstanceConfig = this.checkAndExtendInstanceConfig(input.instanceConfig || {});
+            try {
+                resultingInstanceConfig = this.checkAndExtendInstanceConfig(input.instanceConfig || {});
+            } catch (err: any) {
+                throw new HttpException(err?.message || "Instance config invalid", HttpStatus.BAD_REQUEST);
+            }
         }
         const instance = createNew ? new StrategyInstance(this.typeName) : instanceToUpdate;
         instance.doesImplicitRegister = this.updateCapabilityFlags(

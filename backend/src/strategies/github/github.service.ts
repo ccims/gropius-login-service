@@ -10,6 +10,7 @@ import { StrategyUsingPassport } from "../StrategyUsingPassport.js";
 import { JwtService } from "@nestjs/jwt";
 import { UserLoginData } from "../../model/postgres/UserLoginData.entity.js";
 import { checkType } from "../../util/checkType.js";
+import { checkUrl } from "../../util/forge-urls.js";
 import type { Schema } from "jtd";
 import { Context } from "../../util/Context.js";
 import { OAuthSyncTokenService, oauthActiveLoginDataFromTokenResponse } from "../oauth-sync-token.service.js";
@@ -90,7 +91,7 @@ export class GithubStrategyService extends StrategyUsingPassport {
             for (const key of ["authorizationUrl", "tokenUrl", "userProfileUrl", "userEmailUrl"]) {
                 const value = checkType(instanceConfig, key, "string", true);
                 if (value) {
-                    new URL(value);
+                    checkUrl(value, key);
                 }
                 instanceConfig[key] = value ?? null;
             }
