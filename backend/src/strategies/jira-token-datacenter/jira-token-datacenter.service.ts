@@ -1,4 +1,4 @@
-import { HttpException, HttpStatus, Injectable } from "@nestjs/common";
+import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
 import { type PerformAuthResult, Strategy, type StrategyUpdateAction, type StrategyVariable } from "../Strategy.js";
 import { StrategyInstance } from "../../model/postgres/StrategyInstance.entity.js";
 import type { Schema } from "jtd";
@@ -6,11 +6,35 @@ import { StrategiesService } from "../../model/services/strategies.service.js";
 import { StrategyInstanceService } from "../../model/services/strategy-instance.service.js";
 import { UserLoginData } from "../../model/postgres/UserLoginData.entity.js";
 import { UserLoginDataService } from "../../model/services/user-login-data.service.js";
-import { combineURL } from "../../util/utils.js";
 import { Context } from "../../util/Context.js";
+import {
+    censoredJiraUrlConfig,
+    checkAndExtendJiraConfig,
+    cleanJiraToken,
+    fetchJiraMyself,
+    jiraImsUrlConstraints,
+    jiraUrlConfigSchema,
+    toJiraId,
+} from "../jira/jira-config.js";
 
+interface JiraDatacenterLoginData {
+    jira_id: string;
+    username: string;
+    displayName: string;
+    email?: string;
+    token: string;
+}
+
+/**
+ * Strategy "jira-token-datacenter": sync with a personal access token (sent as Bearer) of a Jira Data Center.
+ *
+ * Login data data: `{jira_id: "<user key>", username, displayName, email, token}`. The user key is stable,
+ * the username can be changed.
+ */
 @Injectable()
 export class JiraTokenDatacenterStrategyService extends Strategy {
+    private readonly logger = new Logger(JiraTokenDatacenterStrategyService.name);
+
     constructor(
         strategiesService: StrategiesService,
         strategyInstanceService: StrategyInstanceService,
@@ -20,13 +44,7 @@ export class JiraTokenDatacenterStrategyService extends Strategy {
     }
 
     override get instanceConfigSchema(): Record<string, Schema> {
-        return {
-            imsTemplatedFieldsFilter: {
-                properties: {
-                    "root-url": { type: "string" },
-                },
-            },
-        };
+        return jiraUrlConfigSchema;
     }
 
     override get acceptsVariables(): StrategyVariable[] {
@@ -56,27 +74,18 @@ export class JiraTokenDatacenterStrategyService extends Strategy {
     }
 
     /**
-     * Chechs the given config is valid for a jira
-     *
-     * Needed parameters
-     * - imsTemplatedFieldsFilter containing:
-     *     - root-url: The URL of the jira root endpoint, must be provided.
+     * Checks the given instance config, see {@link checkAndExtendJiraConfig}:
+     * `baseUrl` or `jira-url` in `imsTemplatedFieldsFilter` is required, `apiUrl` is optional.
      *
      * @param instanceConfig The instance config for a jira-token-datacenter strategy instance to check
      * @returns The extended config if check successful
      */
     protected override checkAndExtendInstanceConfig(instanceConfig: object): object {
-        const resultingConfig = instanceConfig;
-
-        if (resultingConfig["imsTemplatedFieldsFilter"]) {
-            const rootUrl = resultingConfig["imsTemplatedFieldsFilter"]["root-url"];
-            if (!rootUrl) {
-                throw new Error("At least Jira URL must be given in imsTemplatedFieldsFilter");
-            }
-        } else {
-            throw new Error("At least imsTemplatedFieldsFilter must be given");
+        try {
+            checkAndExtendJiraConfig(instanceConfig);
+        } catch (err: any) {
+            throw new Error(`Instance config for ${this.typeName} instance invalid: ${err.message}`);
         }
-
         return super.checkAndExtendInstanceConfig(instanceConfig);
     }
 
@@ -95,9 +104,13 @@ export class JiraTokenDatacenterStrategyService extends Strategy {
         };
     }
 
-    override getLoginDataDataForImsUserTemplatedFields(imsUser: object): object | Promise<object> {
+    override getImsUrlConstraintsForStrategyInstance(instance: StrategyInstance): Record<string, string> {
+        return jiraImsUrlConstraints(instance.instanceConfig);
+    }
+
+    override getLoginDataDataForImsUserTemplatedFields(imsUser: object): object {
         return {
-            jira_id: imsUser["jira_id"],
+            jira_id: toJiraId(imsUser["jira_id"]),
         };
     }
 
@@ -106,44 +119,42 @@ export class JiraTokenDatacenterStrategyService extends Strategy {
     }
 
     override getCensoredInstanceConfig(instance: StrategyInstance): object {
-        return {
-            imsTemplatedFieldsFilter: instance.instanceConfig["imsTemplatedFieldsFilter"],
-        };
+        return censoredJiraUrlConfig(instance.instanceConfig);
     }
 
+    /**
+     * Validates the token and returns the login data for it.
+     * Fails safe: an unreachable instance, a redirect or an unusable answer never yields login data.
+     *
+     * @param token The personal access token
+     * @param strategyInstance The strategy instance (defines the URL of the instance)
+     * @returns The login data data, or null if the token is invalid or could not be validated
+     */
     private async getUserData(
-        token: string,
+        token: unknown,
         strategyInstance: StrategyInstance,
-    ): Promise<{
-        jira_id: string;
-        username: string;
-        displayName: string;
-        email?: string;
-        token: string;
-    } | null> {
-        const response = await fetch(
-            combineURL("rest/api/2/myself", strategyInstance.instanceConfig["imsTemplatedFieldsFilter"]["root-url"]),
-            {
-                method: "GET",
-                headers: {
-                    Authorization: `Bearer ${token}`,
-                    Accept: "application/json",
-                },
-            },
-        );
-
-        if (!response.ok) {
+    ): Promise<JiraDatacenterLoginData | null> {
+        const cleanToken = cleanJiraToken(token);
+        if (!cleanToken) {
             return null;
         }
-
-        const userData = await response.json();
-
+        let userData: any;
+        try {
+            userData = await fetchJiraMyself(strategyInstance.instanceConfig, `Bearer ${cleanToken}`);
+        } catch (err: any) {
+            this.logger.warn(`Could not validate a Jira personal access token: ${err?.message ?? err}`);
+            return null;
+        }
+        const jiraId = toJiraId(userData?.key);
+        if (!jiraId) {
+            return null;
+        }
         return {
-            jira_id: userData.key,
+            jira_id: jiraId,
             username: userData.name,
             displayName: userData.displayName,
             email: userData.emailAddress,
-            token,
+            token: cleanToken,
         };
     }
 
@@ -174,16 +185,16 @@ export class JiraTokenDatacenterStrategyService extends Strategy {
 
     override async handleAction(loginData: UserLoginData, name: string, data: Record<string, any>): Promise<void> {
         if (name === "update-token") {
-            const token = data["token"];
-            const userLoginData = await this.getUserData(token, await loginData.strategyInstance);
+            const userLoginData = await this.getUserData(data["token"], await loginData.strategyInstance);
             if (userLoginData == null) {
                 throw new HttpException("Token invalid", HttpStatus.BAD_REQUEST);
             }
             if (loginData.data["jira_id"] !== userLoginData.jira_id) {
                 throw new HttpException("Token does not match the user", HttpStatus.BAD_REQUEST);
             }
-            loginData.data["token"] = token;
-            this.loginDataService.save(loginData);
+            // new object: TypeORM only writes (and encrypts) changed jsonb values
+            loginData.data = { ...loginData.data, ...userLoginData };
+            await this.loginDataService.save(loginData);
         } else {
             throw new HttpException("Unknown action", HttpStatus.BAD_REQUEST);
         }

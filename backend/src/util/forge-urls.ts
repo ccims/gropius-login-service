@@ -1,5 +1,5 @@
 /**
- * Helpers for the URLs of the git forges (GitHub / GitHub Enterprise Server, GitLab, Gitea / Forgejo)
+ * Helpers for the URLs of the IMSs (GitHub / GitHub Enterprise Server, GitLab, Gitea / Forgejo, Jira)
  * that the sync-capable strategies talk to.
  *
  * Conventions (shared with the sync, see `ImsTypeDescriptor` in gropius-backend/sync-core):
@@ -7,7 +7,7 @@
  *   and optionally `<type>-api-url` (API base URL, no trailing slash).
  */
 
-export type ForgeType = "github" | "gitlab" | "gitea";
+export type ForgeType = "github" | "gitlab" | "gitea" | "jira";
 
 /**
  * Trims whitespace and trailing slashes of a URL.
@@ -103,10 +103,11 @@ export function isGithubDotCom(baseUrl: string): boolean {
 }
 
 /**
- * Default REST API base URL for a forge web base URL.
+ * Default REST API base URL for a web base URL.
  * - GitHub: `https://api.github.com` for github.com, `<base>/api/v3` for GitHub Enterprise Server
  * - GitLab: `<base>/api/v4`
  * - Gitea / Forgejo: `<base>/api/v1`
+ * - Jira: `<base>` (`rest/api/<version>/...` is relative to it, as Jira has several REST APIs and versions)
  */
 export function defaultApiUrl(type: ForgeType, baseUrl: string): string {
     switch (type) {
@@ -116,6 +117,8 @@ export function defaultApiUrl(type: ForgeType, baseUrl: string): string {
             return `${baseUrl}/api/v4`;
         case "gitea":
             return `${baseUrl}/api/v1`;
+        case "jira":
+            return baseUrl;
     }
 }
 
@@ -143,10 +146,10 @@ export function githubUrlsFromGraphqlUrl(graphqlUrl: string): { baseUrl: string;
 }
 
 /**
- * Normalizes the forge URL entries (`<type>-url`, `<type>-api-url` for github/gitlab/gitea) of an
+ * Normalizes the forge URL entries (`<type>-url`, `<type>-api-url` for github/gitlab/gitea/jira) of an
  * `imsTemplatedFieldsFilter` by removing trailing slashes, as the sync stores these IMS templated fields
  * without trailing slash and the matching is an exact comparison.
- * Legacy keys (e.g. `graphql-url`, `root-url`) are left untouched to not break existing matches.
+ * Other keys (e.g. the legacy `graphql-url`) are left untouched to not break existing matches.
  *
  * @param filter The filter to normalize. Is not modified.
  * @returns A normalized copy
@@ -154,7 +157,7 @@ export function githubUrlsFromGraphqlUrl(graphqlUrl: string): { baseUrl: string;
 export function normalizeImsFilterUrls(filter: object): object {
     const result = {};
     for (const [key, value] of Object.entries(filter)) {
-        if (/^(github|gitlab|gitea)(-api)?-url$/.test(key) && typeof value === "string") {
+        if (/^(github|gitlab|gitea|jira)(-api)?-url$/.test(key) && typeof value === "string") {
             result[key] = value.trim().replace(/\/+$/, "");
         } else {
             result[key] = value;

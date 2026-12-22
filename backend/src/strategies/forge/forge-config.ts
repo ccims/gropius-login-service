@@ -1,5 +1,5 @@
 import type { Schema } from "jtd";
-import { defaultApiUrl, normalizeBaseUrl, normalizeImsFilterUrls } from "../../util/forge-urls.js";
+import { defaultApiUrl, type ForgeType, normalizeBaseUrl, normalizeImsFilterUrls } from "../../util/forge-urls.js";
 
 /**
  * User data of a GitLab / Gitea account, as returned by `<api>/user`
@@ -50,6 +50,12 @@ export interface ForgeDescriptor {
 }
 
 /**
+ * The part of a {@link ForgeDescriptor} needed for the URLs of an instance config and the IMS filter
+ * (also used by the Jira strategies)
+ */
+export type ForgeUrlDescriptor = Pick<ForgeDescriptor, "displayName" | "defaultBaseUrl"> & { type: ForgeType };
+
+/**
  * Converts a forge user id from an IMSUser templated field or API response to the JSON string
  * that is stored in login data and IMSUser templated fields (`jsonb @>` matching is type sensitive).
  *
@@ -69,7 +75,7 @@ export function toForgeId(value: unknown): string | undefined {
 /**
  * JTD schema for the `imsTemplatedFieldsFilter` of a forge strategy
  */
-export function forgeImsFilterSchema(descriptor: ForgeDescriptor): Schema {
+export function forgeImsFilterSchema(descriptor: ForgeUrlDescriptor): Schema {
     return {
         optionalProperties: {
             [`${descriptor.type}-url`]: { type: "string" },
@@ -92,7 +98,7 @@ export function forgeImsFilterSchema(descriptor: ForgeDescriptor): Schema {
  * @param instanceConfig The instance config. Modified in place.
  * @returns The modified config
  */
-export function checkAndExtendForgeConfig(descriptor: ForgeDescriptor, instanceConfig: object): object {
+export function checkAndExtendForgeConfig(descriptor: ForgeUrlDescriptor, instanceConfig: object): object {
     const urlField = `${descriptor.type}-url`;
     let filter = instanceConfig["imsTemplatedFieldsFilter"];
     if (filter !== undefined && filter !== null) {
@@ -131,7 +137,7 @@ export function checkAndExtendForgeConfig(descriptor: ForgeDescriptor, instanceC
  * @returns The URLs
  */
 export function resolveForgeUrls(
-    descriptor: ForgeDescriptor,
+    descriptor: ForgeUrlDescriptor,
     instanceConfig: object,
 ): { baseUrl: string; apiUrl: string } {
     const filter = instanceConfig["imsTemplatedFieldsFilter"] ?? {};
@@ -154,7 +160,7 @@ export function resolveForgeUrls(
  * @param instanceConfig The instance config
  * @returns Map of IMS templated field to the required URL
  */
-export function forgeImsUrlConstraints(descriptor: ForgeDescriptor, instanceConfig: object): Record<string, string> {
+export function forgeImsUrlConstraints(descriptor: ForgeUrlDescriptor, instanceConfig: object): Record<string, string> {
     return { [`${descriptor.type}-api-url`]: resolveForgeUrls(descriptor, instanceConfig).apiUrl };
 }
 

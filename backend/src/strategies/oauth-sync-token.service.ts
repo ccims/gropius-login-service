@@ -33,6 +33,14 @@ export interface OAuthRefreshConfig {
      * (e.g. Gitea answers `unauthorized_client` when a refresh token is reused and revokes the grant)
      */
     additionalPermanentErrors?: string[];
+    /**
+     * Send the refresh request as JSON instead of form encoded (documented form for Atlassian)
+     */
+    jsonBody?: boolean;
+    /**
+     * Fail (transiently) instead of following a redirect of the token endpoint with the credentials
+     */
+    rejectRedirects?: boolean;
 }
 
 /**
@@ -108,14 +116,19 @@ export class OAuthSyncTokenService {
      *
      * @param loginData The login data for which to find a token
      * @param refreshConfig How to refresh tokens; null if the strategy cannot refresh
+     * @param rejectedTokens Access tokens the IMS answered with 401: never returned, treated as expired
      * @returns The access token, or null if there is no usable token
      */
-    async getSyncToken(loginData: UserLoginData, refreshConfig: OAuthRefreshConfig | null): Promise<string | null> {
+    async getSyncToken(
+        loginData: UserLoginData,
+        refreshConfig: OAuthRefreshConfig | null,
+        rejectedTokens: ReadonlySet<string> = new Set(),
+    ): Promise<string | null> {
         const syncLogins = (await this.activeLoginService.findValidForLoginDataSortedByExpiration(loginData, true))
             .filter((login) => !!login.data?.["accessToken"])
             .sort((a, b) => b.created.getTime() - a.created.getTime());
         for (const login of syncLogins) {
-            const token = await this.getUsableToken(login, refreshConfig);
+            const token = await this.getUsableToken(login, refreshConfig, rejectedTokens);
             if (token) {
                 return token;
             }
@@ -132,21 +145,28 @@ export class OAuthSyncTokenService {
         return isNaN(parsed) ? null : parsed;
     }
 
-    private async getUsableToken(login: ActiveLogin, refreshConfig: OAuthRefreshConfig | null): Promise<string | null> {
+    private async getUsableToken(
+        login: ActiveLogin,
+        refreshConfig: OAuthRefreshConfig | null,
+        rejectedTokens: ReadonlySet<string>,
+    ): Promise<string | null> {
         const expiresAt = this.expiresAtOf(login.data);
-        if (expiresAt == null || expiresAt - Date.now() > this.refreshSkewMs) {
+        const isRejected = rejectedTokens.has(login.data["accessToken"]);
+        if (!isRejected && (expiresAt == null || expiresAt - Date.now() > this.refreshSkewMs)) {
             return login.data["accessToken"];
         }
         if (!refreshConfig || !login.data["refreshToken"]) {
-            if (expiresAt <= Date.now()) {
-                this.logger.log(`Sync token of active login ${login.id} expired and cannot be refreshed; invalidating`);
+            if (isRejected || expiresAt <= Date.now()) {
+                this.logger.log(
+                    `Sync token of active login ${login.id} expired or rejected and cannot be refreshed; invalidating`,
+                );
                 login.isValid = false;
                 await this.activeLoginService.save(login);
                 return null;
             }
             return login.data["accessToken"];
         }
-        return this.withLock(login.id, () => this.refreshLocked(login.id, refreshConfig));
+        return this.withLock(login.id, () => this.refreshLocked(login.id, refreshConfig, rejectedTokens));
     }
 
     private async withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -162,7 +182,11 @@ export class OAuthSyncTokenService {
         }
     }
 
-    private async refreshLocked(activeLoginId: string, refreshConfig: OAuthRefreshConfig): Promise<string | null> {
+    private async refreshLocked(
+        activeLoginId: string,
+        refreshConfig: OAuthRefreshConfig,
+        rejectedTokens: ReadonlySet<string>,
+    ): Promise<string | null> {
         const lockSupported = this.dataSource.options.type === "postgres";
         return this.dataSource.transaction(async (entityManager) => {
             const repository = entityManager.getRepository(ActiveLogin);
@@ -175,12 +199,15 @@ export class OAuthSyncTokenService {
             }
             // Another request may have refreshed the token while waiting for the lock
             const expiresAt = this.expiresAtOf(login.data);
-            if (expiresAt == null || expiresAt - Date.now() > this.refreshSkewMs) {
+            const isRejected = rejectedTokens.has(login.data["accessToken"]);
+            if (!isRejected && (expiresAt == null || expiresAt - Date.now() > this.refreshSkewMs)) {
                 return login.data["accessToken"];
             }
+            // What to hand out if the token cannot be refreshed
+            const isStillUsable = !isRejected && expiresAt > Date.now();
             const refreshToken = login.data["refreshToken"];
             if (!refreshToken) {
-                return expiresAt > Date.now() ? login.data["accessToken"] : null;
+                return isStillUsable ? login.data["accessToken"] : null;
             }
 
             this.logger.log(`Refreshing sync token of active login ${activeLoginId}`);
@@ -204,30 +231,31 @@ export class OAuthSyncTokenService {
                     return null;
                 case "transient":
                     this.logger.warn(`Refreshing sync token of active login ${activeLoginId} failed: ${result.reason}`);
-                    return expiresAt > Date.now() ? login.data["accessToken"] : null;
+                    return isStillUsable ? login.data["accessToken"] : null;
             }
         });
     }
 
     private async refresh(config: OAuthRefreshConfig, refreshToken: string): Promise<RefreshResult> {
-        const body = new URLSearchParams({
+        const params: Record<string, string> = {
             grant_type: "refresh_token",
             refresh_token: refreshToken,
             client_id: config.clientId,
             client_secret: config.clientSecret,
-        });
+        };
         if (config.redirectUri) {
-            body.set("redirect_uri", config.redirectUri);
+            params["redirect_uri"] = config.redirectUri;
         }
         let response: Response;
         try {
             response = await fetch(config.tokenUrl, {
                 method: "POST",
                 headers: {
-                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Content-Type": config.jsonBody ? "application/json" : "application/x-www-form-urlencoded",
                     Accept: "application/json",
                 },
-                body,
+                body: config.jsonBody ? JSON.stringify(params) : new URLSearchParams(params),
+                redirect: config.rejectRedirects ? "error" : "follow",
                 signal: AbortSignal.timeout(30 * 1000),
             });
         } catch (err: any) {

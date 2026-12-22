@@ -216,7 +216,10 @@ export class SyncImsUserController {
         }
         try {
             const data = await strategy.getSyncDataForLoginData(loginData);
-            return { data, reason: data?.token ? undefined : "No sync token available for this ims user" };
+            return {
+                data,
+                reason: data?.token ? undefined : (data?.message ?? "No sync token available for this ims user"),
+            };
         } catch (err: any) {
             this.logger.warn(`Error while getting the sync token of login data ${loginData.id}`, err);
             return { reason: "Error while getting the sync token" };
