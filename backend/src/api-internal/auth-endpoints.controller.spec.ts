@@ -126,8 +126,8 @@ beforeEach(async () => {
     dataSource = app.get(DataSource);
     const loginDataService = app.get(UserLoginDataService, { strict: false });
     // `@>` only exists on Postgres
-    loginDataService.findForStrategyWithDataContaining = async (instance, data) => {
-        const all = await loginDataService.findBy({ strategyInstance: { id: instance.id } });
+    loginDataService.findForStrategyWithDataContaining = async (instance, data, manager = dataSource.manager) => {
+        const all = await manager.findBy(UserLoginData, { strategyInstance: { id: instance.id } });
         return all.filter((loginData) => Object.entries(data).every(([key, value]) => loginData.data[key] === value));
     };
     loginDataService.findForStrategyAndUsernameWithDataContaining = async (instance, _data, username) =>

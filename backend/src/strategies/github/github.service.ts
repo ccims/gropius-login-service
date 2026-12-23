@@ -4,7 +4,6 @@ import { StrategiesService } from "../../model/services/strategies.service.js";
 import * as passportGithub from "passport-github2";
 import { StrategyInstance } from "../../model/postgres/StrategyInstance.entity.js";
 import passport from "passport";
-import { UserLoginDataService } from "../../model/services/user-login-data.service.js";
 import { FlowType, type AuthResult } from "../AuthResult.js";
 import { StrategyUsingPassport } from "../StrategyUsingPassport.js";
 import { JwtService } from "@nestjs/jwt";
@@ -39,7 +38,6 @@ export class GithubStrategyService extends StrategyUsingPassport {
     constructor(
         strategiesService: StrategiesService,
         strategyInstanceService: StrategyInstanceService,
-        private readonly loginDataService: UserLoginDataService,
         stateJwtService: JwtService,
         private readonly oauthSyncTokenService: OAuthSyncTokenService,
     ) {
@@ -206,17 +204,17 @@ export class GithubStrategyService extends StrategyUsingPassport {
     }
 
     /**
-     * Finds the login data for the given strategy instance and the valued returned by GitHub.
+     * Creates the login data from the values returned by GitHub.
      * To be executed as passport user callback.
      *
-     * @param strategyInstance The instance of the GitHub strategy for which to find the user
+     * @param strategyInstance The instance of the GitHub strategy the user authenticated with
      * @param accessToken The access token returned by GitHub
      * @param refreshToken The refreshToken returned by GitHub
      * @param params The raw token response (expiration of the token)
      * @param profile The profile data for the logged in user returned by GitHub
-     * @param done The done function to be called with the found login data or the error
+     * @param done The done function to be called with the login data or the error
      */
-    protected async passportUserCallback(
+    protected passportUserCallback(
         strategyInstance: StrategyInstance,
         accessToken: string,
         refreshToken: string,
@@ -237,17 +235,8 @@ export class GithubStrategyService extends StrategyUsingPassport {
             email: profile.emails?.[0]?.value,
             displayName: profile.displayName,
         };
-        const loginDataCandidates = await this.loginDataService.findForStrategyWithDataContaining(strategyInstance, {
-            github_id: githubId,
-            github_node_id: profile.nodeId,
-        });
-        if (loginDataCandidates.length != 1) {
-            this.loggerGithub.debug("Oauth login didn't find unique login data", loginDataCandidates);
-            done(null, { dataActiveLogin, dataUserLoginData, mayRegister: true }, { message: "No unique user found" });
-        } else {
-            const loginData = loginDataCandidates[0];
-            done(null, { loginData, dataActiveLogin, dataUserLoginData, mayRegister: true }, {});
-        }
+        const accountMatch = { github_id: githubId };
+        done(null, { accountMatch, dataActiveLogin, dataUserLoginData, mayRegister: true }, {});
     }
 
     public override createPassportStrategyInstance(strategyInstance: StrategyInstance): passport.Strategy {

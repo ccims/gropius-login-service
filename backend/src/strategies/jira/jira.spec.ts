@@ -38,26 +38,18 @@ let strategiesService: StrategiesService;
 let savedLoginData: any[];
 /** Rows of the active login table, stored like in the database (`data` transformed) */
 let activeLogins: Map<string, any>;
-let findLoginDataQueries: any[];
-let foundLoginData: any[];
 
 beforeEach(() => {
     process.env[LOGIN_DATA_ENCRYPTION_KEY_ENV] = randomBytes(32).toString("base64");
     process.env.GROPIUS_ENDPOINT = "https://gropius.example.org";
     savedLoginData = [];
     activeLogins = new Map();
-    findLoginDataQueries = [];
-    foundLoginData = [];
     strategiesService = new StrategiesService();
     const loginDataService = {
         save: async (loginData: any) => {
             // completes later, so that a missing await is noticed
             await new Promise((resolve) => setImmediate(resolve));
             savedLoginData.push(loginData);
-        },
-        findForStrategyWithDataContaining: async (_instance: any, data: any) => {
-            findLoginDataQueries.push(data);
-            return foundLoginData;
         },
     } as any;
     const load = (row: any) => ({ ...row, data: loginDataEncryptionTransformer.from(row.data) });
@@ -80,7 +72,6 @@ beforeEach(() => {
     new JiraStrategyService(
         strategiesService,
         {} as any,
-        loginDataService,
         {} as any,
         new OAuthSyncTokenService(activeLoginService, dataSource),
     );
@@ -585,15 +576,13 @@ describe("jira (OAuth): login", () => {
         assert.equal(result.dataActiveLogin.accessToken, "access");
         assert.equal(result.dataActiveLogin.refreshToken, "refresh");
         assert.ok(Date.parse(result.dataActiveLogin.expiresAt) > Date.now());
-        assert.deepEqual(findLoginDataQueries, [{ jira_id: "5b10a:1" }]);
+        assert.deepEqual(result.accountMatch, { jira_id: "5b10a:1" });
     });
 
-    it("refuses a profile without account id instead of matching any login data", async () => {
-        foundLoginData = [{ id: "someone-else" }];
+    it("refuses a profile without account id", async () => {
         const [err, result] = await callback({ displayName: "User" });
         assert.equal(err, null);
         assert.equal(result, false);
-        assert.deepEqual(findLoginDataQueries, []);
     });
 });
 

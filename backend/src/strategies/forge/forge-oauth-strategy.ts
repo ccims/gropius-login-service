@@ -7,7 +7,6 @@ import { StrategyInstance } from "../../model/postgres/StrategyInstance.entity.j
 import { UserLoginData } from "../../model/postgres/UserLoginData.entity.js";
 import { StrategiesService } from "../../model/services/strategies.service.js";
 import { StrategyInstanceService } from "../../model/services/strategy-instance.service.js";
-import { UserLoginDataService } from "../../model/services/user-login-data.service.js";
 import { Context } from "../../util/Context.js";
 import { checkType } from "../../util/checkType.js";
 import { checkUrl } from "../../util/forge-urls.js";
@@ -42,7 +41,6 @@ export abstract class ForgeOAuthStrategy extends StrategyUsingPassport {
         protected readonly descriptor: ForgeDescriptor,
         strategiesService: StrategiesService,
         strategyInstanceService: StrategyInstanceService,
-        protected readonly loginDataService: UserLoginDataService,
         stateJwtService: JwtService,
         protected readonly oauthSyncTokenService: OAuthSyncTokenService,
     ) {
@@ -144,7 +142,7 @@ export abstract class ForgeOAuthStrategy extends StrategyUsingPassport {
     }
 
     /**
-     * Passport verify callback: loads the user profile and finds the login data.
+     * Passport verify callback: loads the user profile.
      */
     protected async passportUserCallback(
         strategyInstance: StrategyInstance,
@@ -174,21 +172,8 @@ export abstract class ForgeOAuthStrategy extends StrategyUsingPassport {
                 email: user.email,
                 displayName: user.displayName,
             };
-            const loginDataCandidates = await this.loginDataService.findForStrategyWithDataContaining(
-                strategyInstance,
-                { [this.descriptor.idField]: user.id },
-            );
-            if (loginDataCandidates.length != 1) {
-                this.forgeLogger.debug("Oauth login didn't find unique login data", loginDataCandidates.length);
-                done(
-                    null,
-                    { dataActiveLogin, dataUserLoginData, mayRegister: true },
-                    { message: "No unique user found" },
-                );
-            } else {
-                const loginData = loginDataCandidates[0];
-                done(null, { loginData, dataActiveLogin, dataUserLoginData, mayRegister: true }, {});
-            }
+            const accountMatch = { [this.descriptor.idField]: user.id };
+            done(null, { accountMatch, dataActiveLogin, dataUserLoginData, mayRegister: true }, {});
         } catch (err: any) {
             this.forgeLogger.warn(`Error while loading user from ${this.descriptor.displayName}`, err);
             done(err, false, {});

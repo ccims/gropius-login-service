@@ -1,7 +1,7 @@
 import { HttpException, HttpStatus, Injectable, Logger, type NestMiddleware } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { LoginUserService } from "../model/services/login-user.service.js";
-import { BackendUserService } from "./backend-user.service.js";
+import { ALREADY_REGISTERED_MESSAGE, BackendUserService } from "./backend-user.service.js";
 import Joi from "joi";
 import { ActiveLoginService } from "../model/services/active-login.service.js";
 
@@ -46,10 +46,7 @@ export class RegisterCallbackService implements NestMiddleware {
 
         // The account may have been linked to an existing user since the registration was started
         if (await loginData.user) {
-            throw new HttpException(
-                "This account is already linked to a Gropius user. Log in instead.",
-                HttpStatus.BAD_REQUEST,
-            );
+            throw new HttpException(ALREADY_REGISTERED_MESSAGE, HttpStatus.BAD_REQUEST);
         }
 
         // Check if username is still available
@@ -59,7 +56,7 @@ export class RegisterCallbackService implements NestMiddleware {
         }
 
         // Create new user
-        const user = await this.backendUserService.createNewUser(data, false);
+        const user = await this.backendUserService.createNewUser(data, false, loginData);
 
         // Link accounts
         await this.backendUserService.linkAccountToUser(user, loginData);

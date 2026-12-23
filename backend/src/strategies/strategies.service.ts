@@ -11,12 +11,14 @@ import { AuthException } from "../errors/AuthException.js";
 import { InvalidCallbackError } from "../errors/InvalidCallbackError.js";
 import { Context } from "../util/Context.js";
 import { ActiveLogin } from "../model/postgres/ActiveLogin.entity.js";
+import { KeyedMutex } from "../util/KeyedMutex.js";
 import { compareTimeSafe } from "../util/utils.js";
 import { InstanceConfigError, TokenCheckError } from "./token-check.js";
 
 @Injectable()
 export class StrategiesService {
     private readonly logger = new Logger(this.constructor.name);
+    private readonly imsUserSearchMutex = new KeyedMutex();
 
     constructor(
         private readonly strategiesRepository: StrategiesRepository,
@@ -50,7 +52,10 @@ export class StrategiesService {
                 if (imsUserSearchOnModes.includes(context.flow.getType())) {
                     const loginData = await activeLogin.loginInstanceFor;
                     try {
-                        await this.imsUserFindingService.createAndLinkImsUsersForLoginData(loginData);
+                        // simultaneous searches would each create the missing IMSUsers
+                        await this.imsUserSearchMutex.run(loginData.id, () =>
+                            this.imsUserFindingService.createAndLinkImsUsersForLoginData(loginData),
+                        );
                     } catch (err: any) {
                         this.logger.error(
                             "Error while linking/creating IMSUsers in the backend (Not canceling request):",

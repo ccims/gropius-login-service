@@ -437,13 +437,6 @@ export class PasskeyStrategyService extends Strategy {
         const registrationInfo = verification.registrationInfo;
         const credentialId = registrationInfo.credential.id;
 
-        const alreadyRegistered = await this.loginDataService.findForStrategyWithDataContaining(instance, {
-            credentialId,
-        });
-        if (alreadyRegistered.length > 0) {
-            throw new AuthException("This passkey is already registered", instance.id);
-        }
-
         const dataUserLoginData: PasskeyLoginData = {
             credentialId,
             publicKey: isoBase64URL.fromBuffer(registrationInfo.credential.publicKey),
@@ -458,7 +451,13 @@ export class PasskeyStrategyService extends Strategy {
         };
 
         return {
-            result: { dataActiveLogin: {}, dataUserLoginData, mayRegister: true },
+            result: {
+                accountMatch: { credentialId },
+                alreadyKnownMessage: "This passkey is already registered",
+                dataActiveLogin: {},
+                dataUserLoginData,
+                mayRegister: true,
+            },
             returnedState: {},
             info: {},
         };

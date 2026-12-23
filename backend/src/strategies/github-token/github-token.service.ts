@@ -7,7 +7,6 @@ import { StrategyInstanceService } from "../../model/services/strategy-instance.
 import { UserLoginData } from "../../model/postgres/UserLoginData.entity.js";
 import { UserLoginDataService } from "../../model/services/user-login-data.service.js";
 import { Context } from "../../util/Context.js";
-import { findExistingLoginData } from "../existing-login-data.js";
 import { cleanToken, readTokenOwner, TokenCheckError } from "../token-check.js";
 import {
     checkAndExtendGithubConfig,
@@ -197,16 +196,9 @@ export class GithubTokenStrategyService extends Strategy {
         if (userLoginData == null) {
             return { result: null, returnedState: {}, info: { message: "Token invalid" } };
         }
-        const loginData = await findExistingLoginData(
-            this.loginDataService,
-            strategyInstance,
-            { github_id: userLoginData.github_id },
-            context,
-        );
-
         return {
             result: {
-                loginData,
+                accountMatch: { github_id: userLoginData.github_id },
                 dataActiveLogin: {},
                 dataUserLoginData: userLoginData,
                 mayRegister: true,

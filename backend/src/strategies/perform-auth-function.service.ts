@@ -1,9 +1,12 @@
 import { Injectable, Logger } from "@nestjs/common";
+import type { EntityManager } from "typeorm";
 import { ActiveLogin } from "../model/postgres/ActiveLogin.entity.js";
+import { LoginUser } from "../model/postgres/LoginUser.entity.js";
 import { StrategyInstance } from "../model/postgres/StrategyInstance.entity.js";
 import { LoginState, UserLoginData } from "../model/postgres/UserLoginData.entity.js";
-import { ActiveLoginService } from "../model/services/active-login.service.js";
 import { UserLoginDataService } from "../model/services/user-login-data.service.js";
+import { AccountLockService } from "./account-lock.service.js";
+import { findExistingLoginData } from "./existing-login-data.js";
 import { type AuthResult, FlowType } from "./AuthResult.js";
 import { Strategy } from "./Strategy.js";
 import { OAuthHttpException } from "../errors/OAuthHttpException.js";
@@ -45,7 +48,7 @@ export function redactSecrets(data: unknown): unknown {
 export class PerformAuthFunctionService {
     private readonly logger = new Logger(PerformAuthFunctionService.name);
     constructor(
-        private readonly activeLoginService: ActiveLoginService,
+        private readonly accountLockService: AccountLockService,
         private readonly userLoginDataService: UserLoginDataService,
     ) {}
 
@@ -82,6 +85,7 @@ export class PerformAuthFunctionService {
     }
 
     private async createActiveLogin(
+        manager: EntityManager,
         instance: StrategyInstance,
         data: object,
         loginData: UserLoginData,
@@ -91,12 +95,7 @@ export class PerformAuthFunctionService {
         activeLogin.data = data;
         activeLogin.loginInstanceFor = Promise.resolve(loginData);
         activeLogin.supportsSync = supportsSync;
-        return this.activeLoginService.save(activeLogin);
-    }
-
-    private async loginExistingUser(authResult: AuthResult, instance: StrategyInstance): Promise<ActiveLogin> {
-        this.logger.debug("Logging in user");
-        return this.createActiveLogin(instance, authResult.dataActiveLogin, authResult.loginData, false);
+        return manager.save(activeLogin);
     }
 
     /**
@@ -104,36 +103,61 @@ export class PerformAuthFunctionService {
      * Only here an existing account can (again) be allowed to be used by the sync, if the user asks for it.
      */
     private async linkExistingAccount(
+        manager: EntityManager,
         authResult: AuthResult,
+        loginData: UserLoginData,
         context: Context,
         instance: StrategyInstance,
         strategy: Strategy,
     ): Promise<ActiveLogin> {
-        const loginData = authResult.loginData;
-        const owner = await loginData.user;
-        if (owner && owner.id !== context.auth.getUserId()) {
+        await this.setLinkingUser(manager, loginData, context, instance);
+        // not saved as a whole, as this would also write back what was changed since it was loaded
+        const data = { ...loginData.data, ...authResult.dataUserLoginData };
+        await manager.update(UserLoginData, { id: loginData.id }, { data });
+        loginData.data = data;
+
+        const flowType = context.flow.getType();
+        const supportsSync = strategy.canSync && flowType == FlowType.REGISTER_WITH_SYNC;
+        return this.createActiveLogin(manager, instance, authResult.dataActiveLogin, loginData, supportsSync);
+    }
+
+    /**
+     * Makes the user of a link flow the owner of the login data.
+     *
+     * @throws {AuthException} If it belongs to somebody else
+     */
+    private async setLinkingUser(
+        manager: EntityManager,
+        loginData: UserLoginData,
+        context: Context,
+        instance: StrategyInstance,
+    ) {
+        const user = await manager.findOneByOrFail(LoginUser, { id: context.auth.getUserId() });
+        if (!(await this.userLoginDataService.claimForUser(loginData.id, user.id, manager))) {
             throw new AuthException(LINKED_TO_OTHER_USER_MESSAGE, instance.id);
         }
-        // new object: TypeORM only writes (and encrypts) changed jsonb values
-        loginData.data = { ...loginData.data, ...authResult.dataUserLoginData };
-        await this.userLoginDataService.save(loginData);
-        const supportsSync = strategy.canSync && context.flow.getType() == FlowType.REGISTER_WITH_SYNC;
-        return this.createActiveLogin(instance, authResult.dataActiveLogin, loginData, supportsSync);
+        await this.userLoginDataService.completeRegistration(loginData.id, manager);
+        loginData.user = Promise.resolve(user);
+        loginData.state = LoginState.VALID;
     }
 
     private async continueExistingRegistration(
+        manager: EntityManager,
         authResult: AuthResult,
+        loginData: UserLoginData,
         instance: StrategyInstance,
         supportsSync: boolean,
     ): Promise<ActiveLogin> {
-        const loginData = authResult.loginData;
-        loginData.data = authResult.dataUserLoginData;
-        await this.userLoginDataService.save(loginData);
-        return this.createActiveLogin(instance, authResult.dataActiveLogin, authResult.loginData, supportsSync);
+        const data = authResult.dataUserLoginData;
+        await manager.update(UserLoginData, { id: loginData.id }, { data });
+        loginData.data = data;
+        return this.createActiveLogin(manager, instance, authResult.dataActiveLogin, loginData, supportsSync);
     }
 
     private async registerNewUser(
+        manager: EntityManager,
         authResult: AuthResult,
+        context: Context,
         instance: StrategyInstance,
         supportsSync: boolean,
     ): Promise<ActiveLogin> {
@@ -142,12 +166,46 @@ export class PerformAuthFunctionService {
         loginData.data = authResult.dataUserLoginData;
         loginData.state = LoginState.WAITING_FOR_REGISTER;
         loginData.strategyInstance = Promise.resolve(instance);
-        loginData = await this.userLoginDataService.save(loginData);
-        return this.createActiveLogin(instance, authResult.dataActiveLogin, loginData, supportsSync);
+        loginData = await manager.save(loginData);
+        if (context.flow.isLinkFlow()) {
+            await this.setLinkingUser(manager, loginData, context, instance);
+        }
+        return this.createActiveLogin(manager, instance, authResult.dataActiveLogin, loginData, supportsSync);
     }
 
+    /**
+     * Logs in, registers or links the account the user authenticated with. In a link flow, the login data belongs to
+     * the user afterwards.
+     *
+     * @returns The new active login
+     */
     public async performRequestedAction(
         authResult: AuthResult,
+        context: Context,
+        instance: StrategyInstance,
+        strategy: Strategy,
+    ): Promise<ActiveLogin> {
+        if (context.flow.getType() != FlowType.LOGIN && !authResult.mayRegister) {
+            throw new AuthException("Cannot register", instance.id);
+        }
+        const match = authResult.accountMatch;
+        if (!match) {
+            const { manager } = this.userLoginDataService;
+            return this.performAction(manager, authResult, authResult.loginData, context, instance, strategy);
+        }
+        return this.accountLockService.run(instance, match, async (manager) => {
+            const loginData = await findExistingLoginData(this.userLoginDataService, instance, match, context, manager);
+            if (loginData && authResult.alreadyKnownMessage) {
+                throw new AuthException(authResult.alreadyKnownMessage, instance.id);
+            }
+            return this.performAction(manager, authResult, loginData, context, instance, strategy);
+        });
+    }
+
+    private async performAction(
+        manager: EntityManager,
+        authResult: AuthResult,
+        loginData: UserLoginData | undefined,
         context: Context,
         instance: StrategyInstance,
         strategy: Strategy,
@@ -155,13 +213,13 @@ export class PerformAuthFunctionService {
         const flowType = context.flow.getType();
         const wantsToDoImplicitRegister =
             strategy.allowsImplicitSignup && instance.doesImplicitRegister && flowType == FlowType.LOGIN;
-        if (flowType != FlowType.LOGIN && !authResult.mayRegister) {
-            throw new AuthException("Cannot register", instance.id);
-        }
-        if (authResult.loginData) {
+        if (loginData) {
             // successfully found login data matching the authentication
-            switch (authResult.loginData.state) {
+            switch (loginData.state) {
                 case LoginState.WAITING_FOR_REGISTER:
+                    if (context.flow.isLinkFlow()) {
+                        return this.linkExistingAccount(manager, authResult, loginData, context, instance, strategy);
+                    }
                     if (
                         flowType == FlowType.REGISTER ||
                         flowType == FlowType.REGISTER_WITH_SYNC ||
@@ -171,7 +229,9 @@ export class PerformAuthFunctionService {
                             context.flow.setVia("register");
                         }
                         return this.continueExistingRegistration(
+                            manager,
                             authResult,
+                            loginData,
                             instance,
                             flowType == FlowType.REGISTER_WITH_SYNC,
                         );
@@ -191,12 +251,13 @@ export class PerformAuthFunctionService {
                 }
                 case LoginState.VALID:
                     if (context.flow.isLinkFlow()) {
-                        return this.linkExistingAccount(authResult, context, instance, strategy);
+                        return this.linkExistingAccount(manager, authResult, loginData, context, instance, strategy);
                     }
                     if (flowType != FlowType.LOGIN) {
                         throw new AuthException("This account is already registered. Log in instead.", instance.id);
                     }
-                    return this.loginExistingUser(authResult, instance);
+                    this.logger.debug("Logging in user");
+                    return this.createActiveLogin(manager, instance, authResult.dataActiveLogin, loginData, false);
             }
         } else {
             if (flowType == FlowType.REGISTER || flowType == FlowType.REGISTER_WITH_SYNC || wantsToDoImplicitRegister) {
@@ -209,7 +270,13 @@ export class PerformAuthFunctionService {
                     // continue with the registration form instead of the login
                     context.flow.setVia("register");
                 }
-                return this.registerNewUser(authResult, instance, flowType == FlowType.REGISTER_WITH_SYNC);
+                return this.registerNewUser(
+                    manager,
+                    authResult,
+                    context,
+                    instance,
+                    flowType == FlowType.REGISTER_WITH_SYNC,
+                );
             } else if (flowType == FlowType.LOGIN && !wantsToDoImplicitRegister) {
                 throw new AuthException(authResult.noRegisterMessage ?? "Invalid user credentials.", instance.id);
             }

@@ -4,6 +4,7 @@ import { ActiveLogin } from "../model/postgres/ActiveLogin.entity.js";
 import { UserLoginData } from "../model/postgres/UserLoginData.entity.js";
 import { getUnreadableSecretFields, UnreadableTokenError } from "../util/login-data-encryption.js";
 import { ActiveLoginService } from "../model/services/active-login.service.js";
+import { KeyedMutex } from "../util/KeyedMutex.js";
 
 /**
  * Data stored in `ActiveLogin.data` by OAuth strategies
@@ -91,7 +92,7 @@ export function oauthActiveLoginDataFromTokenResponse(
 @Injectable()
 export class OAuthSyncTokenService {
     private readonly logger = new Logger(OAuthSyncTokenService.name);
-    private readonly locks = new Map<string, Promise<unknown>>();
+    private readonly mutex = new KeyedMutex();
 
     constructor(
         private readonly activeLoginService: ActiveLoginService,
@@ -175,20 +176,7 @@ export class OAuthSyncTokenService {
             }
             return login.data["accessToken"];
         }
-        return this.withLock(login.id, () => this.refreshLocked(login.id, refreshConfig, rejectedTokens));
-    }
-
-    private async withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-        const previous = this.locks.get(key) ?? Promise.resolve();
-        const current = previous.catch(() => undefined).then(fn);
-        this.locks.set(key, current);
-        try {
-            return await current;
-        } finally {
-            if (this.locks.get(key) === current) {
-                this.locks.delete(key);
-            }
-        }
+        return this.mutex.run(login.id, () => this.refreshLocked(login.id, refreshConfig, rejectedTokens));
     }
 
     private async refreshLocked(

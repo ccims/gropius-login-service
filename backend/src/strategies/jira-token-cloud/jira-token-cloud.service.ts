@@ -7,7 +7,6 @@ import { StrategyInstanceService } from "../../model/services/strategy-instance.
 import { UserLoginData } from "../../model/postgres/UserLoginData.entity.js";
 import { UserLoginDataService } from "../../model/services/user-login-data.service.js";
 import { Context } from "../../util/Context.js";
-import { findExistingLoginData } from "../existing-login-data.js";
 import { cleanToken, InstanceConfigError, TokenCheckError } from "../token-check.js";
 import {
     censoredJiraUrlConfig,
@@ -190,16 +189,9 @@ export class JiraTokenCloudStrategyService extends Strategy {
         if (userLoginData == null) {
             return { result: null, returnedState: {}, info: { message: "Token invalid" } };
         }
-        const loginData = await findExistingLoginData(
-            this.loginDataService,
-            strategyInstance,
-            { jira_id: userLoginData.jira_id },
-            context,
-        );
-
         return {
             result: {
-                loginData,
+                accountMatch: { jira_id: userLoginData.jira_id },
                 dataActiveLogin: {},
                 dataUserLoginData: userLoginData,
                 mayRegister: true,

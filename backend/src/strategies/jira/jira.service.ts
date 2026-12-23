@@ -4,7 +4,6 @@ import { StrategiesService } from "../../model/services/strategies.service.js";
 import passportJira from "passport-atlassian-oauth2";
 import { StrategyInstance } from "../../model/postgres/StrategyInstance.entity.js";
 import passport from "passport";
-import { UserLoginDataService } from "../../model/services/user-login-data.service.js";
 import type { AuthResult } from "../AuthResult.js";
 import { StrategyUsingPassport } from "../StrategyUsingPassport.js";
 import { JwtService } from "@nestjs/jwt";
@@ -61,7 +60,6 @@ export class JiraStrategyService extends StrategyUsingPassport {
     constructor(
         strategiesService: StrategiesService,
         strategyInstanceService: StrategyInstanceService,
-        private readonly loginDataService: UserLoginDataService,
         stateJwtService: JwtService,
         private readonly oauthSyncTokenService: OAuthSyncTokenService,
     ) {
@@ -280,15 +278,15 @@ export class JiraStrategyService extends StrategyUsingPassport {
     }
 
     /**
-     * Finds the login data for the given strategy instance and the valued returned by Jira.
+     * Creates the login data from the values returned by Jira.
      * To be executed as passport user callback.
      *
-     * @param strategyInstance The instance of the Jira strategy for which to find the user
+     * @param strategyInstance The instance of the Jira strategy the user authenticated with
      * @param accessToken The access token returned by Jira
      * @param refreshToken The refreshToken returned by Jira
      * @param params The raw token response (expiration of the token)
      * @param profile The profile data for the logged in user returned by Jira
-     * @param done The done function to be called with the found login data or the error
+     * @param done The done function to be called with the login data or the error
      */
     protected async passportUserCallback(
         strategyInstance: StrategyInstance,
@@ -309,21 +307,8 @@ export class JiraStrategyService extends StrategyUsingPassport {
                 email: profile.email,
                 displayName: profile.displayName,
             };
-            const loginDataCandidates = await this.loginDataService.findForStrategyWithDataContaining(
-                strategyInstance,
-                { jira_id: jiraId },
-            );
-            if (loginDataCandidates.length != 1) {
-                this.loggerJira.debug("Oauth login didn't find unique login data", loginDataCandidates.length);
-                done(
-                    null,
-                    { dataActiveLogin, dataUserLoginData, mayRegister: true },
-                    { message: "No unique user found" },
-                );
-            } else {
-                const loginData = loginDataCandidates[0];
-                done(null, { loginData, dataActiveLogin, dataUserLoginData, mayRegister: true }, {});
-            }
+            const accountMatch = { jira_id: jiraId };
+            done(null, { accountMatch, dataActiveLogin, dataUserLoginData, mayRegister: true }, {});
         } catch (err: any) {
             this.loggerJira.warn("Error while processing the Atlassian login", err);
             done(err, false, {});
