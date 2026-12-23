@@ -863,3 +863,39 @@ describe("tokens that cannot be decrypted (encryption key lost or changed)", () 
         assert.equal((await stored("active_login", login.id)).refreshToken, row.refreshToken);
     });
 });
+
+describe("a Jira instance from before the Jira rework (root-url)", () => {
+    for (const type of ["jira-token-cloud", "jira-token-datacenter"]) {
+        it(`${type}: says what to configure`, async () => {
+            const instance = new StrategyInstance(type);
+            Object.assign(instance, {
+                name: "old",
+                isLoginActive: false,
+                isSelfRegisterActive: false,
+                isSyncActive: true,
+                doesImplicitRegister: false,
+                instanceConfig: { imsTemplatedFieldsFilter: { "root-url": "https://jira.example.org" } },
+            });
+            await dataSource.getRepository(StrategyInstance).save(instance);
+            globalThis.fetch = (async () => assert.fail("must not be requested")) as any;
+            const body = { token: "secret-token", email: "bot@example.org" };
+            const isConfigMessage = (err: any) => {
+                assert.match(err.message, /administrator has to set baseUrl/);
+                assert.doesNotMatch(err.message, /cannot be reached|secret-token/);
+                return true;
+            };
+            await assert.rejects(link(instance, users.alice, FlowType.REGISTER, body), (err: any) => {
+                assert.ok(err instanceof AuthException);
+                return isConfigMessage(err);
+            });
+            const loginData = Object.assign(new UserLoginData(), {
+                data: { jira_id: "a" },
+                strategyInstance: Promise.resolve(instance),
+            });
+            await assert.rejects(
+                strategiesRepository.getStrategyByName(type).handleAction(loginData, "update-token", body),
+                (err: any) => err instanceof HttpException && isConfigMessage(err),
+            );
+        });
+    }
+});

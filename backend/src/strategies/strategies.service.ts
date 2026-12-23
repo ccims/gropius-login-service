@@ -12,7 +12,7 @@ import { InvalidCallbackError } from "../errors/InvalidCallbackError.js";
 import { Context } from "../util/Context.js";
 import { ActiveLogin } from "../model/postgres/ActiveLogin.entity.js";
 import { compareTimeSafe } from "../util/utils.js";
-import { TokenCheckError } from "./token-check.js";
+import { InstanceConfigError, TokenCheckError } from "./token-check.js";
 
 @Injectable()
 export class StrategiesService {
@@ -70,7 +70,8 @@ export class StrategiesService {
         req.context.flow.setStrategy(strategy);
 
         const result = await strategy.performAuth(instance, req.context, req, res).catch((err: any) => {
-            throw err instanceof TokenCheckError ? new AuthException(err.message, instance.id) : err;
+            const isForUser = err instanceof TokenCheckError || err instanceof InstanceConfigError;
+            throw isForUser ? new AuthException(err.message, instance.id) : err;
         });
 
         if (strategy.needsRedirectFlow) {

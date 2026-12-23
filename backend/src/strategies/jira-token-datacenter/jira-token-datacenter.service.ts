@@ -8,7 +8,7 @@ import { UserLoginData } from "../../model/postgres/UserLoginData.entity.js";
 import { UserLoginDataService } from "../../model/services/user-login-data.service.js";
 import { Context } from "../../util/Context.js";
 import { findExistingLoginData } from "../existing-login-data.js";
-import { cleanToken, TokenCheckError } from "../token-check.js";
+import { cleanToken, InstanceConfigError, TokenCheckError } from "../token-check.js";
 import {
     censoredJiraUrlConfig,
     checkAndExtendJiraConfig,
@@ -131,6 +131,7 @@ export class JiraTokenDatacenterStrategyService extends Strategy {
      * @param strategyInstance The strategy instance (defines the URL of the instance)
      * @returns The login data data, or null if the token is invalid
      * @throws {TokenCheckError} If Jira could not be asked
+     * @throws {InstanceConfigError} If the strategy instance has no base URL
      */
     private async getUserData(
         token: unknown,
@@ -144,6 +145,9 @@ export class JiraTokenDatacenterStrategyService extends Strategy {
         try {
             userData = await fetchJiraMyself(strategyInstance.instanceConfig, `Bearer ${jiraToken}`);
         } catch (err: any) {
+            if (err instanceof InstanceConfigError) {
+                throw err;
+            }
             this.logger.warn(`Could not validate a Jira personal access token: ${err?.message ?? err}`);
             throw new TokenCheckError("Jira");
         }

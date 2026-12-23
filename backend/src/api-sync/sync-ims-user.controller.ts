@@ -23,6 +23,7 @@ import {
 import { OpenApiTag } from "../util/openapi-tag.js";
 import { LinkImsUsersInputDto } from "./dto/link-ims-users-input.dto.js";
 import { LoginState, UserLoginData } from "../model/postgres/UserLoginData.entity.js";
+import { InstanceConfigError } from "../strategies/token-check.js";
 import { getUnreadableSecretFields, UnreadableTokenError } from "../util/login-data-encryption.js";
 
 const UNREADABLE_TOKEN_MESSAGE =
@@ -207,6 +208,14 @@ export class SyncImsUserController {
         const strategy = this.strategyService.getStrategyByName(strategyInstance.type);
         if (!strategy?.canSync) {
             return { reason: "The strategy of the ims user cannot sync" };
+        }
+        try {
+            strategy.getImsUrlConstraintsForStrategyInstance(strategyInstance);
+        } catch (err: any) {
+            // such an instance matches no IMS, but that is not what has to be fixed
+            if (err instanceof InstanceConfigError) {
+                return { reason: err.message };
+            }
         }
         if (!(await this.imsUserFindingService.doesInstanceMatchIms(strategyInstance, ims))) {
             this.logger.warn(

@@ -1,7 +1,7 @@
 import type { Schema } from "jtd";
 import { normalizeUrlForComparison } from "../../util/forge-urls.js";
 import { combineURL } from "../../util/utils.js";
-import { readTokenOwner } from "../token-check.js";
+import { InstanceConfigError, readTokenOwner } from "../token-check.js";
 import {
     checkAndExtendForgeConfig,
     type ForgeUrlDescriptor,
@@ -59,8 +59,16 @@ export function checkAndExtendJiraConfig(instanceConfig: object): object {
 /**
  * @param instanceConfig A (checked) instance config
  * @returns The web base URL and the API URL
+ * @throws {InstanceConfigError} If there is no base URL. Instances created by earlier versions have none, only
+ *     `root-url` in the IMS filter
  */
 export function resolveJiraUrls(instanceConfig: object): { baseUrl: string; apiUrl: string } {
+    if (!instanceConfig["baseUrl"] && !instanceConfig["imsTemplatedFieldsFilter"]?.["jira-url"]) {
+        throw new InstanceConfigError(
+            "The configuration of this Jira strategy instance is incomplete (created by an earlier version?): " +
+                "an administrator has to set baseUrl to the URL of the Jira site.",
+        );
+    }
     return resolveForgeUrls(JIRA_URL_DESCRIPTOR, instanceConfig);
 }
 
