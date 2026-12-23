@@ -133,6 +133,11 @@ export class TokenExchangeAuthorizationCodeService {
             throw new OAuthHttpException("invalid_state", "No user for valid login");
         }
 
+        // Checked after creating the access: a simultaneous logout everywhere either deletes it or is seen here
+        if (user.revokeTokensBefore > data.issuedAt) {
+            throw new OAuthHttpException("invalid_grant", SESSION_ENDED_MESSAGE);
+        }
+
         /**
          * Response
          */
