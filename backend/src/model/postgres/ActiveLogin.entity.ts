@@ -106,11 +106,6 @@ export class ActiveLogin {
         this.expires = goal > max ? new Date(max) : new Date(goal);
     }
 
-    assert() {
-        if (!this.isValid) throw new Error(`Active login set invalid`);
-        if (this.isExpired) throw new Error(`Active login is expired`);
-    }
-
     @AfterLoad()
     reportUnreadableSecrets() {
         reportUnreadableSecrets("active login", this.id, this.data);

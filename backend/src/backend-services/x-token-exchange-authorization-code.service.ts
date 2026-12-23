@@ -4,6 +4,7 @@ import { type AuthorizationCodeResult, TokenService } from "./token.service.js";
 import { AuthClient } from "../model/postgres/AuthClient.entity.js";
 import { ActiveLoginService } from "../model/services/active-login.service.js";
 import { OAuthHttpException } from "../errors/OAuthHttpException.js";
+import { SESSION_ENDED_MESSAGE } from "./x-token-exchange-refresh-token.service.js";
 import { EncryptionService } from "./encryption.service.js";
 import { LoginState } from "../model/postgres/UserLoginData.entity.js";
 import { OauthTokenResponse } from "../api-oauth/types.js";
@@ -39,8 +40,11 @@ export class TokenExchangeAuthorizationCodeService {
         /**
          * Active Login
          */
-        const activeLogin = await this.activeLoginService.findOneByOrFail({ id: data.activeLoginId });
-        activeLogin.assert();
+        const activeLogin = await this.activeLoginService.findOneBy({ id: data.activeLoginId });
+        if (!activeLogin?.isValid || activeLogin.isExpired) {
+            // e.g. the account was removed since the code was issued
+            throw new OAuthHttpException("invalid_grant", SESSION_ENDED_MESSAGE);
+        }
         await this.activeLoginService.extendExpiration(activeLogin);
 
         /**

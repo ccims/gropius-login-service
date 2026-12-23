@@ -9,7 +9,7 @@ import { OauthTokenResponse } from "../api-oauth/types.js";
 import { ActiveLoginAccessService } from "../model/services/active-login-access.service.js";
 import { ms2s } from "../util/utils.js";
 
-const SESSION_ENDED_MESSAGE = "The session has ended. Log in again";
+export const SESSION_ENDED_MESSAGE = "The session has ended. Log in again";
 
 @Injectable()
 export class TokenExchangeRefreshTokenService {

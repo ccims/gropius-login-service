@@ -116,7 +116,9 @@ beforeEach(async () => {
         ],
     })
         .overrideProvider(GraphqlService)
-        .useValue({ request: async () => assert.fail("no backend") })
+        .useValue({
+            request: async () => assert.fail("no backend"),
+        })
         .compile();
     app = module.createNestApplication<NestExpressApplication>({ logger: false });
     app.use(session({ name: "session", secret: "secret", path: "/auth", httpOnly: true, sameSite: "lax" }));
@@ -214,7 +216,7 @@ class Browser {
         return { csrf: csrf.csrf, flow: flow.id };
     }
 
-    async startLogin() {
+    private async authorize(): Promise<URL> {
         const query = new URLSearchParams({
             state: "client-state",
             redirect_uri: CLIENT_REDIRECT,
@@ -224,13 +226,41 @@ class Browser {
             code_challenge_method: "S256",
             response_type: "code",
         });
-        const { url } = await this.request(`/auth/oauth/authorize?${query}`);
-        assert.equal(url.pathname, "/auth/flow/login");
+        return (await this.request(`/auth/oauth/authorize?${query}`)).url;
+    }
+
+    async startLogin() {
+        assert.equal((await this.authorize()).pathname, "/auth/flow/login");
     }
 
     async passwordLogin(username: string, password = "password") {
         const body = { ...(await this.tokens()), username, password };
         return (await this.request(`/auth/api/internal/auth/submit/${userpass.id}/login`, body)).url;
+    }
+
+    async redeem(code: string) {
+        return this.request("/auth/oauth/token", {
+            grant_type: "authorization_code",
+            client_id: "gropius-auth-client",
+            code,
+            code_verifier: CODE_VERIFIER,
+        });
+    }
+
+    async refresh(refreshToken: string) {
+        return this.request("/auth/oauth/token", {
+            grant_type: "refresh_token",
+            client_id: "gropius-auth-client",
+            refresh_token: refreshToken,
+        });
+    }
+
+    /** Logs in with the password, returns the refresh token */
+    async login(username: string): Promise<string> {
+        await this.startLogin();
+        const { json } = await this.redeem((await this.passwordLogin(username)).searchParams.get("code"));
+        assert.ok(json.refresh_token, JSON.stringify(json));
+        return json.refresh_token;
     }
 
     async startLinking(username: string) {
@@ -383,10 +413,10 @@ describe("another attempt after an error on the way back from the provider", () 
         const start = Date.now();
         t.mock.timers.enable({ apis: ["Date"], now: start + 550_000 });
         await deny("login");
-        await browser.tokens();
+        t.mock.timers.setTime(start + 595_000);
+        assert.ok((await browser.tokens()).flow);
         t.mock.timers.setTime(start + 605_000);
-        const url = await browser.passwordLogin("alice").catch(() => null);
-        assert.notEqual(url?.searchParams.has("code"), true);
+        assert.equal((await browser.tokens()).flow, undefined);
     });
 
     it("ends if the client got the error", async () => {
@@ -468,21 +498,8 @@ describe("a provider that fails while linking or logging in", () => {
 describe("refreshing a session", () => {
     async function login() {
         const browser = new Browser();
-        await browser.startLogin();
-        const code = (await browser.passwordLogin("alice")).searchParams.get("code");
-        const { json } = await browser.request("/auth/oauth/token", {
-            grant_type: "authorization_code",
-            client_id: "gropius-auth-client",
-            code,
-            code_verifier: CODE_VERIFIER,
-        });
-        assert.ok(json.refresh_token, JSON.stringify(json));
-        return (refreshToken = json.refresh_token) =>
-            browser.request("/auth/oauth/token", {
-                grant_type: "refresh_token",
-                client_id: "gropius-auth-client",
-                refresh_token: refreshToken,
-            });
+        const refreshToken = await browser.login("alice");
+        return () => browser.refresh(refreshToken);
     }
 
     it("works, and only once per token", async () => {
@@ -505,6 +522,25 @@ describe("refreshing a session", () => {
             const refresh = await login();
             await change();
             const { status, json } = await refresh();
+            assert.equal(status, 400);
+            assert.equal(json.error, "invalid_grant");
+            assert.match(json.error_description, /log in again/i);
+        }
+    });
+});
+
+describe("redeeming a code", () => {
+    it("asks to log in again if the login was deleted, is invalid or expired", async () => {
+        for (const change of [
+            () => dataSource.manager.deleteAll(ActiveLogin),
+            () => dataSource.manager.updateAll(ActiveLogin, { isValid: false }),
+            () => dataSource.manager.updateAll(ActiveLogin, { expires: new Date(0) }),
+        ]) {
+            const browser = new Browser();
+            await browser.startLogin();
+            const code = (await browser.passwordLogin("alice")).searchParams.get("code");
+            await change();
+            const { status, json } = await browser.redeem(code);
             assert.equal(status, 400);
             assert.equal(json.error, "invalid_grant");
             assert.match(json.error_description, /log in again/i);
