@@ -4,6 +4,7 @@ import { ActiveLogin } from "../model/postgres/ActiveLogin.entity.js";
 import { UserLoginData } from "../model/postgres/UserLoginData.entity.js";
 import { getUnreadableSecretFields, UnreadableTokenError } from "../util/login-data-encryption.js";
 import { ActiveLoginService } from "../model/services/active-login.service.js";
+import { SECRET_PLACEHOLDER } from "./instance-config-secrets.js";
 import { KeyedMutex } from "../util/KeyedMutex.js";
 
 /**
@@ -234,6 +235,10 @@ export class OAuthSyncTokenService {
     }
 
     private async refresh(config: OAuthRefreshConfig, refreshToken: string): Promise<RefreshResult> {
+        if (config.clientSecret === SECRET_PLACEHOLDER) {
+            // some services answer a wrong secret like a rejected refresh token, which would invalidate the login
+            return { kind: "transient", reason: "the client secret has to be configured again" };
+        }
         const params: Record<string, string> = {
             grant_type: "refresh_token",
             refresh_token: refreshToken,

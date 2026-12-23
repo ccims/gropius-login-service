@@ -74,6 +74,11 @@ export class StrategiesService {
         const strategy = this.strategiesRepository.getStrategyByName(instance.type);
         req.context.flow.setStrategy(strategy);
 
+        const missingSecretMessage = strategy.getMissingSecretMessage(instance);
+        if (missingSecretMessage) {
+            throw new AuthException(missingSecretMessage, instance.id);
+        }
+
         const result = await strategy.performAuth(instance, req.context, req, res).catch((err: any) => {
             const isForUser = err instanceof TokenCheckError || err instanceof InstanceConfigError;
             throw isForUser ? new AuthException(err.message, instance.id) : err;

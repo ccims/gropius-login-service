@@ -269,6 +269,16 @@ describe("SyncImsUserController.getIMSToken", () => {
         assert.match(result.message, /cannot be decrypted/);
     });
 
+    it("names a secret that was overwritten by the placeholder, unless there is still a token", async () => {
+        const [inst] = instances;
+        inst.instanceConfig = { ...inst.instanceConfig, clientSecret: "**********" };
+        assert.equal((await controller.getIMSToken("imsuser-good", "ims-good")).token, "victim-token");
+        allLoginData[0].data = { gitlab_id: "7" };
+        const result = await controller.getIMSToken("imsuser-good", "ims-good");
+        assert.equal(result.token, null);
+        assert.match(result.message, /administrator has to enter clientSecret again/);
+    });
+
     it("names an incomplete configuration", async () => {
         const strategy = controller["strategyService"].getStrategyByName("gitlab-token");
         strategy.getImsUrlConstraintsForStrategyInstance = () => {

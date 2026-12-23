@@ -14,6 +14,7 @@ import {
     fetchJiraMyself,
     jiraImsUrlConstraints,
     jiraUrlConfigSchema,
+    removeOutdatedRootUrl,
     toJiraId,
 } from "../jira/jira-config.js";
 
@@ -87,6 +88,10 @@ export class JiraTokenDatacenterStrategyService extends Strategy {
             throw new Error(`Instance config for ${this.typeName} instance invalid: ${err.message}`);
         }
         return super.checkAndExtendInstanceConfig(instanceConfig);
+    }
+
+    protected override removeOutdatedConfig(instanceConfig: object, storedConfig: object): void {
+        removeOutdatedRootUrl(instanceConfig, storedConfig);
     }
 
     override async getSyncDataForLoginData(

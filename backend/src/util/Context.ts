@@ -81,6 +81,9 @@ export type ContextSession = {
     // user id
     user_id?: string;
 
+    // when the user was authenticated (in milliseconds, to tell it from a logout in the same second)
+    authenticated_at?: number;
+
     // active login id
     active_login_id?: string;
 
@@ -199,10 +202,20 @@ class Auth {
 
     setUser(user: LoginUser, activeLogin: ActiveLogin) {
         this.req.session.user_id = user.id;
+        this.req.session.authenticated_at = Date.now();
         this.req.session.active_login_id = activeLogin.id;
         this.req.session.expires_at = ms2s(activeLogin.expires.getTime());
         this.req.sessionOptions.expires = activeLogin.expires;
         return this;
+    }
+
+    /**
+     * Whether the user ended all sessions (logout everywhere) after this one was authenticated
+     */
+    isRevoked(user: LoginUser) {
+        // sessions created by earlier versions only have the time at which the session was started
+        const authenticatedAt = this.req.session.authenticated_at ?? this.req.session.issued_at * 1000;
+        return user.revokeTokensBefore.getTime() > authenticatedAt;
     }
 
     getActiveLoginId() {

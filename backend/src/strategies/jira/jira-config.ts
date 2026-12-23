@@ -1,5 +1,5 @@
 import type { Schema } from "jtd";
-import { normalizeUrlForComparison } from "../../util/forge-urls.js";
+import { isSameImsUrl, normalizeUrlForComparison } from "../../util/forge-urls.js";
 import { combineURL } from "../../util/utils.js";
 import { InstanceConfigError, readTokenOwner } from "../token-check.js";
 import {
@@ -54,6 +54,33 @@ export function checkAndExtendJiraConfig(instanceConfig: object): object {
         throw new Error("baseUrl and jira-url of imsTemplatedFieldsFilter must be the same URL");
     }
     return instanceConfig;
+}
+
+/**
+ * Removes `root-url` from the IMS filter of an instance that was created by an earlier version. No IMS has this field
+ * anymore, so the instance would match none.
+ *
+ * Kept if it seems to be set on purpose (for an own IMS template), i.e. if it is added or changed with this update,
+ * or if it is not the URL of the Jira site although the instance already has one.
+ *
+ * @param instanceConfig The new instance config. Modified in place
+ * @param storedConfig The current instance config
+ */
+export function removeOutdatedRootUrl(instanceConfig: object, storedConfig: object): void {
+    const filter = instanceConfig["imsTemplatedFieldsFilter"];
+    const storedFilter = storedConfig["imsTemplatedFieldsFilter"];
+    const rootUrl = filter?.["root-url"];
+    if (rootUrl === undefined || rootUrl !== storedFilter?.["root-url"]) {
+        return;
+    }
+    const isFromEarlierVersion = !storedConfig["baseUrl"] && !storedFilter["jira-url"];
+    if (isFromEarlierVersion || isSameImsUrl(rootUrl, instanceConfig["baseUrl"] ?? filter["jira-url"])) {
+        delete filter["root-url"];
+        if (Object.keys(filter).length == 0) {
+            // an empty filter is refused, none is replaced by the default
+            delete instanceConfig["imsTemplatedFieldsFilter"];
+        }
+    }
 }
 
 /**

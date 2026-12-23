@@ -233,9 +233,15 @@ export class SyncImsUserController {
             if (!data?.token && getUnreadableSecretFields(loginData.data).length > 0) {
                 return { data, reason: UNREADABLE_TOKEN_MESSAGE };
             }
+            if (data?.token) {
+                return { data };
+            }
             return {
                 data,
-                reason: data?.token ? undefined : (data?.message ?? "No sync token available for this ims user"),
+                reason:
+                    strategy.getMissingSecretMessage(strategyInstance) ??
+                    data?.message ??
+                    "No sync token available for this ims user",
             };
         } catch (err: any) {
             if (err instanceof UnreadableTokenError) {

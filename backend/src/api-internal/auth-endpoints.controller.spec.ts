@@ -2,7 +2,7 @@
 import { ModelModule } from "../model/model.module.js";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { RouterModule } from "@nestjs/core";
@@ -21,6 +21,7 @@ import { StrategyInstance } from "../model/postgres/StrategyInstance.entity.js";
 import { LoginState, UserLoginData } from "../model/postgres/UserLoginData.entity.js";
 import { StrategiesService } from "../model/services/strategies.service.js";
 import { UserLoginDataService } from "../model/services/user-login-data.service.js";
+import { OAuthSyncTokenService } from "../strategies/oauth-sync-token.service.js";
 import { ApiInternalModule } from "./api-internal.module.js";
 
 /**
@@ -116,7 +117,11 @@ beforeEach(async () => {
         ],
     })
         .overrideProvider(GraphqlService)
-        .useValue({ request: async () => assert.fail("no backend") })
+        .useValue({
+            request: async (_document: unknown, { input }: any) => ({
+                createGropiusUser: { gropiusUser: { id: `neo-${input.username}` } },
+            }),
+        })
         .compile();
     app = module.createNestApplication<NestExpressApplication>({ logger: false });
     app.use(session({ name: "session", secret: "secret", path: "/auth", httpOnly: true, sameSite: "lax" }));
@@ -214,7 +219,7 @@ class Browser {
         return { csrf: csrf.csrf, flow: flow.id };
     }
 
-    async startLogin() {
+    private async authorize(): Promise<URL> {
         const query = new URLSearchParams({
             state: "client-state",
             redirect_uri: CLIENT_REDIRECT,
@@ -224,13 +229,60 @@ class Browser {
             code_challenge_method: "S256",
             response_type: "code",
         });
-        const { url } = await this.request(`/auth/oauth/authorize?${query}`);
-        assert.equal(url.pathname, "/auth/flow/login");
+        return (await this.request(`/auth/oauth/authorize?${query}`)).url;
+    }
+
+    async startLogin() {
+        assert.equal((await this.authorize()).pathname, "/auth/flow/login");
     }
 
     async passwordLogin(username: string, password = "password") {
         const body = { ...(await this.tokens()), username, password };
         return (await this.request(`/auth/api/internal/auth/submit/${userpass.id}/login`, body)).url;
+    }
+
+    /** Opens Gropius: returns the code a valid session gets without a login, undefined if the user has to log in */
+    async silentLogin(): Promise<string | undefined> {
+        return (await this.authorize()).searchParams.get("code") ?? undefined;
+    }
+
+    async redeem(code: string) {
+        return this.request("/auth/oauth/token", {
+            grant_type: "authorization_code",
+            client_id: "gropius-auth-client",
+            code,
+            code_verifier: CODE_VERIFIER,
+        });
+    }
+
+    async refresh(refreshToken: string) {
+        return this.request("/auth/oauth/token", {
+            grant_type: "refresh_token",
+            client_id: "gropius-auth-client",
+            refresh_token: refreshToken,
+        });
+    }
+
+    /** Logs in with the password, returns the refresh token */
+    async login(username: string): Promise<string> {
+        await this.startLogin();
+        const { json } = await this.redeem((await this.passwordLogin(username)).searchParams.get("code"));
+        assert.ok(json.refresh_token, JSON.stringify(json));
+        return json.refresh_token;
+    }
+
+    async logout(mode: "current" | "everywhere") {
+        const { csrf } = await this.tokens();
+        assert.equal((await this.request(`/auth/api/internal/auth/logout/${mode}`, { csrf })).status, 201);
+    }
+
+    /** Changes the session cookie, signed like the server does */
+    editSession(edit: (session: any) => void) {
+        const session = JSON.parse(Buffer.from(this.cookies.get("session"), "base64").toString());
+        edit(session);
+        const value = Buffer.from(JSON.stringify(session)).toString("base64");
+        this.cookies.set("session", value);
+        this.cookies.set("session.sig", createHmac("sha1", "secret").update(`session=${value}`).digest("base64url"));
     }
 
     async startLinking(username: string) {
@@ -383,10 +435,10 @@ describe("another attempt after an error on the way back from the provider", () 
         const start = Date.now();
         t.mock.timers.enable({ apis: ["Date"], now: start + 550_000 });
         await deny("login");
-        await browser.tokens();
+        t.mock.timers.setTime(start + 595_000);
+        assert.ok((await browser.tokens()).flow);
         t.mock.timers.setTime(start + 605_000);
-        const url = await browser.passwordLogin("alice").catch(() => null);
-        assert.notEqual(url?.searchParams.has("code"), true);
+        assert.equal((await browser.tokens()).flow, undefined);
     });
 
     it("ends if the client got the error", async () => {
@@ -465,24 +517,33 @@ describe("a provider that fails while linking or logging in", () => {
     });
 });
 
+describe("an instance whose secret was overwritten by the placeholder", () => {
+    it("says what to configure instead of asking the provider", async () => {
+        for (const instance of [jira, github, gitlab]) {
+            instance.instanceConfig = { ...instance.instanceConfig, clientSecret: "**********" };
+            await dataSource.manager.save(instance);
+            for (const link of [true, false]) {
+                const browser = new Browser();
+                await (link ? browser.startLinking("alice") : browser.startLogin());
+                const { url } = await browser.request(
+                    `/auth/api/internal/auth/redirect/${instance.id}/${link ? "register" : "login"}`,
+                    await browser.tokens(),
+                );
+                assert.equal(url.pathname, link ? "/auth/flow/register-additional" : "/auth/flow/login");
+                assert.match(url.searchParams.get("error"), /administrator has to enter clientSecret again/);
+                if (!link) {
+                    assert.ok((await browser.passwordLogin("alice")).searchParams.get("code"));
+                }
+            }
+        }
+    });
+});
+
 describe("refreshing a session", () => {
     async function login() {
         const browser = new Browser();
-        await browser.startLogin();
-        const code = (await browser.passwordLogin("alice")).searchParams.get("code");
-        const { json } = await browser.request("/auth/oauth/token", {
-            grant_type: "authorization_code",
-            client_id: "gropius-auth-client",
-            code,
-            code_verifier: CODE_VERIFIER,
-        });
-        assert.ok(json.refresh_token, JSON.stringify(json));
-        return (refreshToken = json.refresh_token) =>
-            browser.request("/auth/oauth/token", {
-                grant_type: "refresh_token",
-                client_id: "gropius-auth-client",
-                refresh_token: refreshToken,
-            });
+        const refreshToken = await browser.login("alice");
+        return () => browser.refresh(refreshToken);
     }
 
     it("works, and only once per token", async () => {
@@ -509,5 +570,150 @@ describe("refreshing a session", () => {
             assert.equal(json.error, "invalid_grant");
             assert.match(json.error_description, /log in again/i);
         }
+    });
+});
+
+describe("redeeming a code", () => {
+    it("asks to log in again if the login was deleted, is invalid or expired", async () => {
+        for (const change of [
+            () => dataSource.manager.deleteAll(ActiveLogin),
+            () => dataSource.manager.updateAll(ActiveLogin, { isValid: false }),
+            () => dataSource.manager.updateAll(ActiveLogin, { expires: new Date(0) }),
+        ]) {
+            const browser = new Browser();
+            await browser.startLogin();
+            const code = (await browser.passwordLogin("alice")).searchParams.get("code");
+            await change();
+            const { status, json } = await browser.redeem(code);
+            assert.equal(status, 400);
+            assert.equal(json.error, "invalid_grant");
+            assert.match(json.error_description, /log in again/i);
+        }
+    });
+});
+
+describe("logout", () => {
+    let first: Browser;
+    let second: Browser;
+    beforeEach(() => {
+        first = new Browser();
+        second = new Browser();
+    });
+
+    it("everywhere ends all sessions of the user, and only of this user", async () => {
+        const other = new Browser();
+        const refreshTokens = [await first.login("alice"), await second.login("alice")];
+        const otherRefreshToken = await other.login("bob");
+        assert.ok(await second.silentLogin());
+
+        await first.logout("everywhere");
+        for (const [index, browser] of [first, second].entries()) {
+            assert.equal(await browser.silentLogin(), undefined);
+            const { status, json } = await browser.refresh(refreshTokens[index]);
+            assert.equal(status, 400);
+            assert.equal(json.error, "invalid_grant");
+        }
+        assert.ok(await other.silentLogin());
+        assert.ok((await other.refresh(otherRefreshToken)).json.access_token);
+    });
+
+    it("everywhere ends what another browser has started", async () => {
+        await second.startLinking("alice");
+        const state = await second.redirectTo(jira, "register");
+        await first.login("alice");
+        await first.logout("everywhere");
+        assert.equal((await second.callback(jira, { code: "c", state })).searchParams.get("error"), "server_error");
+        assert.equal(await accountsOf(users.alice, jira), 0);
+    });
+
+    it("everywhere also refuses a code that was not redeemed yet", async () => {
+        await first.login("alice");
+        await second.login("alice");
+        const code = await second.silentLogin();
+        await first.logout("everywhere");
+        const { status, json } = await second.redeem(code);
+        assert.equal(status, 400);
+        assert.equal(json.error, "invalid_grant");
+        assert.equal(json.access_token, undefined);
+    });
+
+    it("everywhere allows to log in again right away, in the same second", async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1000 - (Date.now() % 1000)));
+        await first.login("alice");
+        await second.login("alice");
+        await first.logout("everywhere");
+        assert.equal(await second.silentLogin(), undefined);
+        for (const browser of [first, second]) {
+            const refreshToken = await browser.login("alice");
+            assert.ok((await browser.redeem(await browser.silentLogin())).json.access_token);
+            assert.ok((await browser.refresh(refreshToken)).json.access_token);
+        }
+    });
+
+    it("everywhere keeps the sync logins", async () => {
+        await first.startLinking("alice");
+        const state = await first.redirectTo(jira, "register-sync");
+        assert.equal((await first.callback(jira, { code: "c", state })).pathname, "/auth/flow/account");
+        await first.logout("everywhere");
+        const loginData = await dataSource.manager.findOneByOrFail(UserLoginData, {
+            strategyInstance: { id: jira.id },
+        });
+        assert.equal(await app.get(OAuthSyncTokenService, { strict: false }).getSyncToken(loginData, null), "access");
+    });
+
+    it("everywhere ends a session that was logged in with a sync login", async () => {
+        await first.startLinking("alice");
+        let state = await first.redirectTo(jira, "register-sync");
+        await first.callback(jira, { code: "c", state });
+        await second.startLogin();
+        state = await second.redirectTo(jira, "login");
+        assert.ok((await second.callback(jira, { code: "c", state })).searchParams.get("code"));
+        await dataSource.manager.updateAll(ActiveLogin, { supportsSync: true });
+        await first.logout("everywhere");
+        assert.equal(await second.silentLogin(), undefined);
+    });
+
+    it("current only ends its own session", async () => {
+        const refreshToken = await first.login("alice");
+        const otherRefreshToken = await second.login("alice");
+        await first.logout("current");
+        assert.equal(await first.silentLogin(), undefined);
+        assert.equal((await first.refresh(refreshToken)).json.error, "invalid_grant");
+        assert.ok(await second.silentLogin());
+        assert.ok((await second.refresh(otherRefreshToken)).json.access_token);
+    });
+
+    it("a new user stays logged in after the registration", async () => {
+        await first.startLogin();
+        const state = await first.redirectTo(jira, "register");
+        assert.equal((await first.callback(jira, { code: "c", state })).pathname, "/auth/flow/register");
+        const { url } = await first.request("/auth/api/internal/auth/register/callback", {
+            ...(await first.tokens()),
+            username: "eve",
+            displayName: "Eve",
+        });
+        assert.ok((await first.redeem(url.searchParams.get("code"))).json.access_token);
+        assert.ok(await first.silentLogin());
+        await second.login("alice");
+        await second.logout("everywhere");
+        assert.ok(await first.silentLogin());
+    });
+
+    it("sessions from before the update are kept, unless they were ended", async () => {
+        await first.login("alice");
+        await second.login("alice");
+        for (const browser of [first, second]) {
+            browser.editSession((session) => {
+                delete session.authenticated_at;
+                session.issued_at -= 100;
+            });
+        }
+        await dataSource.manager.update(LoginUser, users.alice.id, {
+            revokeTokensBefore: new Date(Date.now() - 200_000),
+        });
+        assert.ok(await first.silentLogin());
+        assert.ok(await second.silentLogin());
+        await first.logout("everywhere");
+        assert.equal(await second.silentLogin(), undefined);
     });
 });
