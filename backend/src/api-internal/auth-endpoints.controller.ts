@@ -3,6 +3,7 @@ import { ApiOperation, ApiParam, ApiTags } from "@nestjs/swagger";
 import { OpenApiTag } from "../util/openapi-tag.js";
 import { AuthFunctionInput } from "./types.js";
 import type { Request, Response } from "express";
+import { InvalidCallbackError } from "../errors/InvalidCallbackError.js";
 import { OAuthHttpException } from "../errors/OAuthHttpException.js";
 import { LoginUserService } from "../model/services/login-user.service.js";
 import { AuthClientService } from "../model/services/auth-client.service.js";
@@ -88,7 +89,7 @@ export class AuthEndpointsController {
          * Strategies
          */
         req.context.flow.setState(FlowState.REDIRECT);
-        await this.strategiesService.use(req, res);
+        await this.restartFlowOnError(req, () => this.strategiesService.use(req, res));
     }
 
     /**
@@ -114,56 +115,9 @@ export class AuthEndpointsController {
         await this.flowStateService.use(FlowState.REDIRECT, req, res);
 
         /**
-         * Strategies (sets ActiveLogin, checks CSRF, checks Flow)
+         * Authenticate (sets ActiveLogin, checks CSRF, checks Flow)
          */
-        await this.strategiesService.use(req, res);
-
-        /**
-         * Auth Flow with Login
-         */
-        if (req.context.flow.isOAuthFlow() && req.context.flow.viaLogin()) {
-            /**
-             * Authentication
-             */
-            await this.authUserService.use(req, res);
-
-            /**
-             * Consent Prompt
-             */
-            if (await this.promptRedirectService.if(req, res)) {
-                this.logger.log("User did not consent yet, redirecting to consent prompt");
-                return this.promptRedirectService.use(req, res);
-            }
-            this.logger.log("User consented already");
-
-            /**
-             * Authorization Code
-             */
-            this.logger.log("Generating authorization code and redirecting to client");
-            return this.codeRedirectService.use(req, res);
-        }
-
-        /**
-         * Auth Flow with Registration
-         */
-        if (req.context.flow.isOAuthFlow() && req.context.flow.viaRegister()) {
-            /**
-             * Register Redirect
-             */
-            return this.registerRedirectService.use(req, res);
-        }
-
-        /**
-         * Link Flow
-         */
-        if (req.context.flow.isLinkFlow()) {
-            /**
-             * Link Account to User
-             */
-            return this.linkCallbackService.use(req, res);
-        }
-
-        throw new Error("Endpoint is called in a wrong context");
+        await this.restartFlowOnError(req, () => this.authenticate(req, res));
     }
 
     @Post("submit/:id/:mode")
@@ -191,7 +145,17 @@ export class AuthEndpointsController {
         await this.flowViaService.use(req, res);
 
         /**
-         * Strategies (sets ActiveLogin)
+         * Authenticate (sets ActiveLogin)
+         */
+        await this.authenticate(req, res);
+    }
+
+    /**
+     * Runs the strategy and continues with what the flow is for.
+     */
+    private async authenticate(req: Request, res: Response) {
+        /**
+         * Strategies
          */
         await this.strategiesService.use(req, res);
 
@@ -241,6 +205,25 @@ export class AuthEndpointsController {
         }
 
         throw new Error("Endpoint is called in a wrong context");
+    }
+
+    /**
+     * Runs a step of a flow whose user is (or was) at an external service. If it fails, the user is sent back to the
+     * page of the flow and can try again there.
+     *
+     * Not restarted are flows whose error is answered to the client, as they are over, and flows that got a callback
+     * which does not belong to them, as the right one can still arrive.
+     */
+    private async restartFlowOnError(req: Request, step: () => Promise<unknown>) {
+        try {
+            await step();
+        } catch (error: unknown) {
+            const isAnsweredToClient = error instanceof OAuthHttpException && req.context.flow.isOAuthFlow();
+            if (!isAnsweredToClient && !(error instanceof InvalidCallbackError)) {
+                req.context.flow.restart();
+            }
+            throw error;
+        }
     }
 
     @Get("csrf")

@@ -8,6 +8,7 @@ import { StrategiesService as StrategiesRepository } from "../model/services/str
 import { Strategy } from "./Strategy.js";
 import { OAuthHttpException } from "../errors/OAuthHttpException.js";
 import { AuthException } from "../errors/AuthException.js";
+import { InvalidCallbackError } from "../errors/InvalidCallbackError.js";
 import { Context } from "../util/Context.js";
 import { ActiveLogin } from "../model/postgres/ActiveLogin.entity.js";
 import { compareTimeSafe } from "../util/utils.js";
@@ -74,11 +75,11 @@ export class StrategiesService {
 
         if (strategy.needsRedirectFlow) {
             if (!compareTimeSafe(result.returnedState.csrf, req.context.auth.getCSRF())) {
-                throw new Error("Invalid session-bound CSRF token provided");
+                throw new InvalidCallbackError("Invalid session-bound CSRF token provided");
             }
 
             if (!compareTimeSafe(result.returnedState.flow, req.context.flow.getId())) {
-                throw new Error("Invalid flow-bound CSRF token provided");
+                throw new InvalidCallbackError("Invalid flow-bound CSRF token provided");
             }
         }
 

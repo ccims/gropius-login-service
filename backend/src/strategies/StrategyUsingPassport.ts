@@ -7,8 +7,16 @@ import { StrategyInstanceService } from "../model/services/strategy-instance.ser
 import { StrategiesService } from "../model/services/strategies.service.js";
 import { Logger } from "@nestjs/common";
 import type { Request } from "express";
-import { Context, FlowState } from "../util/Context.js";
-import { compareTimeSafe, ms2s } from "../util/utils.js";
+import { Context } from "../util/Context.js";
+import { ms2s } from "../util/utils.js";
+import { InvalidCallbackError } from "../errors/InvalidCallbackError.js";
+
+/**
+ * Shown to the user. Contains no details of the error, they are logged
+ */
+const CALLBACK_FAILED_MESSAGE =
+    "The authentication could not be completed, because the external service cannot be reached or gave an " +
+    "unexpected answer. Try again later, or ask an administrator to check the configuration.";
 
 export abstract class StrategyUsingPassport extends Strategy {
     private readonly logger = new Logger(StrategyUsingPassport.name);
@@ -72,29 +80,31 @@ export abstract class StrategyUsingPassport extends Strategy {
                 (err, user: AuthResult | false, info) => {
                     if (err) {
                         this.logger.error("Error while authenticating with passport", err);
-                        reject(err);
-                    } else {
-                        let returnedState: PerformAuthState = {};
+                        if (!this.needsRedirectFlow || !(req.query?.code || req.query?.error)) {
+                            return reject(err);
+                        }
+                        // The user is back from the external service, but loading the token or the profile failed.
+                        // Like any other result, so that the state is checked first
+                        user = false;
+                        info = { message: CALLBACK_FAILED_MESSAGE };
+                    }
+                    let returnedState: PerformAuthState = {};
 
-                        const stateToken = info?.state || req.query?.state;
-                        if (stateToken) {
-                            let statePayload: PerformAuthState;
-                            try {
-                                statePayload = this.stateJwtService.verify<PerformAuthState>(stateToken);
-                            } catch (stateError: unknown) {
-                                this.logger.warn("Invalid state returned by passport strategy", stateError);
-                                return reject("Invalid state returned by passport strategy");
-                            }
-
-                            if (statePayload.kind !== "passport_state") {
-                                return reject("Invalid state returned by passport strategy");
-                            }
-
-                            returnedState = statePayload;
+                    const stateToken = info?.state || req.query?.state;
+                    if (stateToken) {
+                        try {
+                            returnedState = this.stateJwtService.verify<PerformAuthState>(stateToken);
+                        } catch (stateError: unknown) {
+                            this.logger.warn("Invalid state returned by passport strategy", stateError);
+                            return reject(new InvalidCallbackError("Invalid state returned by passport strategy"));
                         }
 
-                        return resolve({ result: user || null, returnedState: returnedState, info });
+                        if (returnedState.kind !== "passport_state") {
+                            return reject(new InvalidCallbackError("Invalid state returned by passport strategy"));
+                        }
                     }
+
+                    return resolve({ result: user || null, returnedState, info });
                 },
             )(req, res, (a) => {
                 this.logger.error("next called by passport", a);
