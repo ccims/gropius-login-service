@@ -6,7 +6,6 @@ import { StrategiesService } from "../../model/services/strategies.service.js";
 import { StrategyInstanceService } from "../../model/services/strategy-instance.service.js";
 import { UserLoginDataService } from "../../model/services/user-login-data.service.js";
 import { Context } from "../../util/Context.js";
-import { findExistingLoginData } from "../existing-login-data.js";
 import { cleanToken, TokenCheckError } from "../token-check.js";
 import { type PerformAuthResult, Strategy, type StrategyUpdateAction, type StrategyVariable } from "../Strategy.js";
 import {
@@ -177,11 +176,8 @@ export abstract class ForgeTokenStrategy extends Strategy {
         let user: ForgeUser | null;
         try {
             apiUrl = resolveForgeUrls(this.descriptor, strategyInstance.instanceConfig).apiUrl;
-            // the token is sent in a request header: never follow redirects (it could be forwarded to another host)
-            user = await fetchForgeUser(this.descriptor, `${apiUrl}/user`, this.descriptor.patHeaders(trimmedToken), {
-                rejectRedirects: true,
-                timeoutMs: 15 * 1000,
-            });
+            const authHeaders = this.descriptor.patHeaders(trimmedToken);
+            user = await fetchForgeUser(this.descriptor, `${apiUrl}/user`, authHeaders, 15 * 1000);
         } catch (err: any) {
             this.forgeLogger.warn(`Could not validate token at ${apiUrl ?? "?"}/user: ${err?.message ?? err}`);
             throw new TokenCheckError(this.descriptor.productName);
@@ -205,16 +201,9 @@ export abstract class ForgeTokenStrategy extends Strategy {
         if (userLoginData == null) {
             return { result: null, returnedState: {}, info: { message: "Token invalid" } };
         }
-        const loginData = await findExistingLoginData(
-            this.loginDataService,
-            strategyInstance,
-            { [this.descriptor.idField]: this.getForgeUserId(userLoginData) },
-            context,
-        );
-
         return {
             result: {
-                loginData,
+                accountMatch: { [this.descriptor.idField]: this.getForgeUserId(userLoginData) },
                 dataActiveLogin: {},
                 dataUserLoginData: userLoginData,
                 mayRegister: true,

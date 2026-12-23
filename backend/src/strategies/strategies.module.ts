@@ -1,6 +1,7 @@
 import { Module } from "@nestjs/common";
 import { JwtModule, JwtService } from "@nestjs/jwt";
 import { ModelModule } from "../model/model.module.js";
+import { AccountLockService } from "./account-lock.service.js";
 import { PerformAuthFunctionService } from "./perform-auth-function.service.js";
 import { StrategiesService } from "./strategies.service.js";
 import { UserpassStrategyService } from "./userpass/userpass.service.js";
@@ -40,6 +41,7 @@ import { OAuthSyncTokenService } from "./oauth-sync-token.service.js";
     ],
     controllers: [],
     providers: [
+        AccountLockService,
         PerformAuthFunctionService,
         UserpassStrategyService,
         PasskeyStrategyService,

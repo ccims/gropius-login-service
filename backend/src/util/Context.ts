@@ -254,6 +254,28 @@ class Flow {
         return this;
     }
 
+    /**
+     * Lets the user try again after a failed attempt to authenticate, e.g. with another account.
+     *
+     * The new id makes everything issued for the failed attempt unusable (the state given to an OAuth provider and
+     * the token of the page contain it). What the attempt left behind is dropped, the expiration stays.
+     */
+    restart() {
+        const flow = this.req.session.flow;
+        if (!flow) return this;
+
+        this.context.passkey.clear();
+        this.req.session.flow = {
+            flow_id: uuidv4(),
+            issued_at: flow.issued_at,
+            expires_at: flow.expires_at,
+            state: flow.flow_kind === FlowKind.LINK ? FlowState.START : FlowState.LOGIN,
+            flow_kind: flow.flow_kind,
+            oauth_request: flow.oauth_request,
+        };
+        return this;
+    }
+
     end() {
         this.context.passkey.clear();
         this.req.session.flow = undefined;

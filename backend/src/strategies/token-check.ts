@@ -18,6 +18,16 @@ export class TokenCheckError extends HttpException {
 }
 
 /**
+ * A strategy instance cannot be used until an administrator completes its configuration.
+ * The message is shown to users and is the reason the sync gets.
+ */
+export class InstanceConfigError extends HttpException {
+    constructor(message: string) {
+        super(message, HttpStatus.INTERNAL_SERVER_ERROR);
+    }
+}
+
+/**
  * Checks and trims a token submitted by the user.
  *
  * @returns The token, or null if it cannot be one (also keeps values that `fetch` rejects, and quotes in its

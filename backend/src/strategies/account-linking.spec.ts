@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { inspect } from "node:util";
 import { HttpException, Logger } from "@nestjs/common";
-import { DataSource, getMetadataArgsStorage } from "typeorm";
+import { DataSource, getMetadataArgsStorage, Not } from "typeorm";
 import { UpdateActionController } from "../api-internal/update-action.controller.js";
 import { BackendUserService } from "../backend-services/backend-user.service.js";
 import { ImsUserFindingService } from "../backend-services/ims-user-finding.service.js";
@@ -27,7 +27,11 @@ import { StrategyInstanceService } from "../model/services/strategy-instance.ser
 import { UserLoginDataImsUserService } from "../model/services/user-login-data-ims-user.js";
 import { UserLoginDataService } from "../model/services/user-login-data.service.js";
 import { Context, FlowKind, FlowState } from "../util/Context.js";
-import { ENCRYPTED_VALUE_PREFIX, LOGIN_DATA_ENCRYPTION_KEY_ENV } from "../util/login-data-encryption.js";
+import {
+    ENCRYPTED_VALUE_PREFIX,
+    LOGIN_DATA_ENCRYPTION_KEY_ENV,
+    UnreadableTokenError,
+} from "../util/login-data-encryption.js";
 import { FlowType } from "./AuthResult.js";
 import { GithubTokenStrategyService } from "./github-token/github-token.service.js";
 import { GitlabTokenStrategyService } from "./gitlab-token/gitlab-token.service.js";
@@ -35,6 +39,7 @@ import { JiraTokenCloudStrategyService } from "./jira-token-cloud/jira-token-clo
 import { JiraTokenDatacenterStrategyService } from "./jira-token-datacenter/jira-token-datacenter.service.js";
 import { JiraStrategyService } from "./jira/jira.service.js";
 import { OAuthSyncTokenService } from "./oauth-sync-token.service.js";
+import { AccountLockService } from "./account-lock.service.js";
 import { PerformAuthFunctionService } from "./perform-auth-function.service.js";
 import { StrategiesService } from "./strategies.service.js";
 
@@ -111,6 +116,8 @@ const graphqlService = {
             case "removeImsUserLink":
                 backendImsUsers.set(variables.imsUserId, variables.gropiusUserId ?? null);
                 return { updateIMSUser: { imsUser: { id: variables.imsUserId } } };
+            case "createNewUser":
+                return { createGropiusUser: { gropiusUser: { id: `neo-${variables.input.username}` } } };
             case "checkUserIsAdmin":
                 return { node: { __typename: "GropiusUser", id: variables.id, isAdmin: false } };
         }
@@ -140,8 +147,8 @@ beforeEach(async () => {
 
     loginDataService = new UserLoginDataService(dataSource);
     // `@>` only exists on Postgres
-    loginDataService.findForStrategyWithDataContaining = async (instance, data) => {
-        const all = await loginDataService.findBy({ strategyInstance: { id: instance.id } });
+    loginDataService.findForStrategyWithDataContaining = async (instance, data, manager = dataSource.manager) => {
+        const all = await manager.findBy(UserLoginData, { strategyInstance: { id: instance.id } });
         return all.filter((loginData) => Object.entries(data).every(([key, value]) => loginData.data[key] === value));
     };
     activeLoginService = new ActiveLoginService(dataSource);
@@ -159,7 +166,6 @@ beforeEach(async () => {
     new JiraStrategyService(
         strategiesRepository,
         instanceService,
-        loginDataService,
         {} as any,
         new OAuthSyncTokenService(activeLoginService, dataSource),
     );
@@ -181,7 +187,7 @@ beforeEach(async () => {
     strategiesService = new StrategiesService(
         strategiesRepository,
         instanceService,
-        new PerformAuthFunctionService(activeLoginService, loginDataService),
+        new PerformAuthFunctionService(new AccountLockService(dataSource), loginDataService),
         imsUserFinding,
     );
     linkCallback = new LinkCallbackService(userService, backendUserService, activeLoginService);
@@ -823,7 +829,7 @@ describe("tokens that cannot be decrypted (encryption key lost or changed)", () 
         assert.ok(before.accessToken.startsWith(ENCRYPTED_VALUE_PREFIX));
 
         process.env[LOGIN_DATA_ENCRYPTION_KEY_ENV] = NEW_KEY;
-        assert.equal(await syncToken(await onlyLoginData()), null);
+        await assert.rejects(syncToken(await onlyLoginData()), UnreadableTokenError);
         await activeLoginService.extendExpiration(await activeLoginService.findOneByOrFail({ id: old.id }));
         assert.deepEqual(await stored("active_login", old.id), before);
         assert.equal((await activeLoginService.findOneByOrFail({ id: old.id })).isValid, true);
@@ -832,6 +838,9 @@ describe("tokens that cannot be decrypted (encryption key lost or changed)", () 
         atlassianAnswers("a:1", "new-secret");
         await link(jira, users.alice, FlowType.REGISTER_WITH_SYNC);
         assert.equal(await syncToken(await onlyLoginData()), "new-secret");
+        // now the reason is another one
+        await activeLoginService.update({ id: Not(old.id) }, { isValid: false });
+        assert.equal(await syncToken(await onlyLoginData()), null);
 
         process.env[LOGIN_DATA_ENCRYPTION_KEY_ENV] = OLD_KEY;
         assert.equal(await syncToken(await onlyLoginData()), "old-secret");
@@ -848,8 +857,247 @@ describe("tokens that cannot be decrypted (encryption key lost or changed)", () 
         await dataSource.query(`UPDATE "active_login" SET "data" = jsonb(?)`, [JSON.stringify(data)]);
         process.env[LOGIN_DATA_ENCRYPTION_KEY_ENV] = NEW_KEY;
         const oauth = new OAuthSyncTokenService(activeLoginService, dataSource);
-        assert.equal(await oauth.getSyncToken(await onlyLoginData(), { tokenUrl: "https://x.example" } as any), null);
+        await assert.rejects(
+            oauth.getSyncToken(await onlyLoginData(), { tokenUrl: "https://x.example" } as any),
+            UnreadableTokenError,
+        );
         assert.equal((await activeLoginService.findOneByOrFail({ id: login.id })).isValid, true);
         assert.equal((await stored("active_login", login.id)).refreshToken, row.refreshToken);
     });
+});
+
+describe("the same account at the same moment", () => {
+    async function outcomes(attempts: Promise<unknown>[]) {
+        const results = await Promise.allSettled(attempts);
+        const failures = results.filter((result) => result.status == "rejected").map((result) => result.reason);
+        return { succeeded: results.length - failures.length, failures };
+    }
+
+    async function setUp(type: string): Promise<StrategyInstance> {
+        if (type == "jira") {
+            const instance = await createInstance("jira", JIRA_OAUTH);
+            atlassianAnswers("a:1", "token");
+            return instance;
+        }
+        const { config, user } = TOKEN_STRATEGIES[type];
+        globalThis.fetch = (async () => Response.json(user)) as any;
+        return createInstance(type, config);
+    }
+
+    for (const type of [...Object.keys(TOKEN_STRATEGIES), "jira"]) {
+        const body = { token: "token", email: "bot@example.org" };
+
+        it(`${type}: linked several times by one user gives one entry`, async () => {
+            const instance = await setUp(type);
+            const attempts = [1, 2, 3, 4].map(() => link(instance, users.alice, FlowType.REGISTER_WITH_SYNC, body));
+            assert.equal((await outcomes(attempts)).succeeded, 4);
+            const loginData = await onlyLoginData();
+            assert.equal((await loginData.user).id, users.alice.id);
+            assert.equal(loginData.state, LoginState.VALID);
+        });
+
+        it(`${type}: linked by two users gives one entry with one owner`, async () => {
+            const instance = await setUp(type);
+            const { succeeded, failures } = await outcomes(
+                [users.alice, users.bob].map((user) => link(instance, user, FlowType.REGISTER_WITH_SYNC, body)),
+            );
+            assert.equal(succeeded, 1);
+            assert.ok(failures[0] instanceof AuthException);
+            assert.match(failures[0].message, /already linked to another/);
+            const loginData = await onlyLoginData();
+            assert.ok(await loginData.user);
+            // no login of the refused user is left
+            assert.equal(await activeLoginService.count(), 1);
+        });
+    }
+
+    async function startRegistration(jira: StrategyInstance, username: string) {
+        const req = request(jira, FlowType.REGISTER);
+        await strategiesService.use(req, {} as any);
+        req.body = { username, displayName: username };
+        return req;
+    }
+
+    it("registrations share one entry, and only one of them gets a user", async () => {
+        const jira = await setUp("jira");
+        const requests = await Promise.all(["eve", "mallory", "trent"].map((name) => startRegistration(jira, name)));
+        assert.equal((await onlyLoginData()).state, LoginState.WAITING_FOR_REGISTER);
+        const { succeeded, failures } = await outcomes(requests.map((req) => registerCallback.use(req, {} as any)));
+        assert.equal(succeeded, 1);
+        assert.ok(failures.every((error) => /already linked/.test(error.message)));
+        const loginData = await onlyLoginData();
+        assert.equal(loginData.state, LoginState.VALID);
+        const all = await dataSource.getRepository(LoginUser).find();
+        assert.equal(all.length, 3, "alice, bob and one new user");
+        const owner = await loginData.user;
+        assert.equal(owner.neo4jId, `neo-${owner.username}`);
+        assert.ok(["eve", "mallory", "trent"].includes(owner.username));
+    });
+
+    it("a registration and a link give one owner", async () => {
+        const jira = await setUp("jira");
+        const created: string[] = [];
+        onBackendRequest = (name, { input }) => name == "createNewUser" && created.push(input.username);
+        const req = await startRegistration(jira, "eve");
+        const { succeeded, failures } = await outcomes([
+            registerCallback.use(req, {} as any),
+            link(jira, users.alice, FlowType.REGISTER),
+        ]);
+        assert.equal(succeeded, 1);
+        assert.match(failures[0].message, /already linked/);
+        const owner = await (await onlyLoginData()).user;
+        assert.deepEqual(created, owner.id == users.alice.id ? [] : ["eve"]);
+    });
+
+    it("uses the entry of the user, or a valid one, if earlier versions added several", async () => {
+        const jira = await setUp("jira");
+        const add = (state: LoginState, user: LoginUser | null) =>
+            loginDataService.save(
+                Object.assign(new UserLoginData(), {
+                    data: { jira_id: "a:1" },
+                    state,
+                    user: Promise.resolve(user),
+                    strategyInstance: Promise.resolve(jira),
+                }),
+            );
+        const usedBy = async (req: any) => {
+            const id = req.context.flow.getActiveLoginId();
+            return (await (await activeLoginService.findOneByOrFail({ id })).loginInstanceFor).id;
+        };
+        await add(LoginState.WAITING_FOR_REGISTER, null);
+        const own = await add(LoginState.VALID, users.alice);
+        const login = request(jira, FlowType.LOGIN);
+        await strategiesService.use(login, {} as any);
+        assert.equal(await usedBy(login), own.id);
+
+        const others = await add(LoginState.VALID, users.bob);
+        for (const [user, expected] of [
+            [users.alice, own],
+            [users.bob, others],
+        ] as const) {
+            const linking = request(jira, FlowType.REGISTER, user);
+            await strategiesService.use(linking, {} as any);
+            assert.equal(await usedBy(linking), expected.id);
+        }
+        await assert.rejects(strategiesService.use(request(jira, FlowType.LOGIN), {} as any), /several Gropius users/);
+        assert.equal(await loginDataService.count(), 3);
+    });
+
+    it("holds an advisory lock in the transaction on Postgres, one per account", async () => {
+        const log: string[] = [];
+        const lock = new AccountLockService({
+            options: { type: "postgres" },
+            transaction: async (action: any) => {
+                log.push("begin");
+                await action({ query: async (sql: string, [key]: string[]) => log.push(`${sql} ${key}`) });
+                await new Promise((resolve) => setImmediate(resolve));
+                log.push("commit");
+            },
+        } as any);
+        const run = (id: string, jira_id: string) => lock.run({ id } as any, { jira_id }, async () => log.push("run"));
+        await Promise.all([run("i", "a"), run("i", "a")]);
+        const query = 'SELECT pg_advisory_xact_lock(hashtextextended($1, 0)) ["i",{"jira_id":"a"}]';
+        const single = ["begin", query, "run", "commit"];
+        assert.deepEqual(log, [...single, ...single]);
+
+        log.length = 0;
+        await Promise.all([run("i", "a"), run("i", "b"), run("j", "a")]);
+        assert.ok(log.lastIndexOf("begin") < log.indexOf("commit"), "other accounts do not wait");
+        assert.equal(new Set(log.filter((entry) => entry.startsWith("SELECT"))).size, 3);
+    });
+
+    it("a registration that fails in the backend can be repeated", async () => {
+        const jira = await setUp("jira");
+        const req = await startRegistration(jira, "eve");
+        backendDown = true;
+        await assert.rejects(registerCallback.use(req, {} as any));
+        assert.equal(await dataSource.getRepository(LoginUser).count(), 2);
+        const waiting = await onlyLoginData();
+        assert.equal(waiting.state, LoginState.WAITING_FOR_REGISTER);
+        assert.equal(await waiting.user, null);
+        backendDown = false;
+        await registerCallback.use(req, {} as any);
+        assert.equal((await (await onlyLoginData()).user).username, "eve");
+    });
+});
+
+describe("linking again without sync", () => {
+    it("takes back the permission for the sync, a login does not", async () => {
+        const jira = await createInstance("jira", JIRA_OAUTH);
+        atlassianAnswers("a:2", "other");
+        await link(jira, users.alice, FlowType.REGISTER_WITH_SYNC);
+        const other = await onlyLoginData();
+        atlassianAnswers("a:1", "first");
+        await link(jira, users.alice, FlowType.REGISTER_WITH_SYNC);
+        const [linked] = await loginDataService.findForStrategyWithDataContaining(jira, { jira_id: "a:1" });
+        await strategiesService.use(request(jira, FlowType.LOGIN), {} as any);
+        assert.equal(await syncToken(linked), "first");
+
+        await assert.rejects(link(jira, users.bob, FlowType.REGISTER));
+        assert.equal(await syncToken(linked), "first", "another user changes nothing");
+
+        await link(jira, users.alice, FlowType.REGISTER);
+        assert.equal(await syncToken(linked), null);
+        assert.equal(await syncToken(other), "other");
+        assert.equal(await activeLoginService.countBy({ isValid: true }), 4, "the logins stay valid");
+
+        await link(jira, users.alice, FlowType.REGISTER_WITH_SYNC);
+        assert.equal(await syncToken(linked), "first");
+    });
+
+    it("is not undone by a request that loaded the login before", async () => {
+        const jira = await createInstance("jira", JIRA_OAUTH);
+        atlassianAnswers("a:1", "first");
+        await link(jira, users.alice, FlowType.REGISTER_WITH_SYNC);
+        const [login] = await activeLoginService.find();
+        await link(jira, users.alice, FlowType.REGISTER);
+        await activeLoginService.extendExpiration(login);
+        assert.equal(await syncToken(await onlyLoginData()), null);
+    });
+
+    it("does not take it back if the user was not asked, as the instance does not sync", async () => {
+        const jira = await createInstance("jira", JIRA_OAUTH);
+        atlassianAnswers("a:1", "first");
+        await link(jira, users.alice, FlowType.REGISTER_WITH_SYNC);
+        jira.isSyncActive = false;
+        await dataSource.getRepository(StrategyInstance).save(jira);
+        await link(jira, users.alice, FlowType.REGISTER);
+        assert.equal(await syncToken(await onlyLoginData()), "first");
+    });
+});
+
+describe("a Jira instance from before the Jira rework (root-url)", () => {
+    for (const type of ["jira-token-cloud", "jira-token-datacenter"]) {
+        it(`${type}: says what to configure`, async () => {
+            const instance = new StrategyInstance(type);
+            Object.assign(instance, {
+                name: "old",
+                isLoginActive: false,
+                isSelfRegisterActive: false,
+                isSyncActive: true,
+                doesImplicitRegister: false,
+                instanceConfig: { imsTemplatedFieldsFilter: { "root-url": "https://jira.example.org" } },
+            });
+            await dataSource.getRepository(StrategyInstance).save(instance);
+            globalThis.fetch = (async () => assert.fail("must not be requested")) as any;
+            const body = { token: "secret-token", email: "bot@example.org" };
+            const isConfigMessage = (err: any) => {
+                assert.match(err.message, /administrator has to set baseUrl/);
+                assert.doesNotMatch(err.message, /cannot be reached|secret-token/);
+                return true;
+            };
+            await assert.rejects(link(instance, users.alice, FlowType.REGISTER, body), (err: any) => {
+                assert.ok(err instanceof AuthException);
+                return isConfigMessage(err);
+            });
+            const loginData = Object.assign(new UserLoginData(), {
+                data: { jira_id: "a" },
+                strategyInstance: Promise.resolve(instance),
+            });
+            await assert.rejects(
+                strategiesRepository.getStrategyByName(type).handleAction(loginData, "update-token", body),
+                (err: any) => err instanceof HttpException && isConfigMessage(err),
+            );
+        });
+    }
 });

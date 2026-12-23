@@ -33,7 +33,7 @@ describe("StrategyInstancesController: invalid instance configs", () => {
         const strategies = new StrategiesService();
         new GitlabTokenStrategyService(strategies, instanceService, {} as any);
         new JiraTokenDatacenterStrategyService(strategies, instanceService, {} as any);
-        new JiraStrategyService(strategies, instanceService, {} as any, {} as any, {} as any);
+        new JiraStrategyService(strategies, instanceService, {} as any, {} as any);
         controller = new StrategyInstancesController(strategies, instanceService);
     });
 

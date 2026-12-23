@@ -2,8 +2,9 @@ import { Injectable, Logger } from "@nestjs/common";
 import { DataSource } from "typeorm";
 import { ActiveLogin } from "../model/postgres/ActiveLogin.entity.js";
 import { UserLoginData } from "../model/postgres/UserLoginData.entity.js";
-import { getUnreadableSecretFields } from "../util/login-data-encryption.js";
+import { getUnreadableSecretFields, UnreadableTokenError } from "../util/login-data-encryption.js";
 import { ActiveLoginService } from "../model/services/active-login.service.js";
+import { KeyedMutex } from "../util/KeyedMutex.js";
 
 /**
  * Data stored in `ActiveLogin.data` by OAuth strategies
@@ -91,7 +92,7 @@ export function oauthActiveLoginDataFromTokenResponse(
 @Injectable()
 export class OAuthSyncTokenService {
     private readonly logger = new Logger(OAuthSyncTokenService.name);
-    private readonly locks = new Map<string, Promise<unknown>>();
+    private readonly mutex = new KeyedMutex();
 
     constructor(
         private readonly activeLoginService: ActiveLoginService,
@@ -115,6 +116,7 @@ export class OAuthSyncTokenService {
      * @param refreshConfig How to refresh tokens; null if the strategy cannot refresh
      * @param rejectedTokens Access tokens the IMS answered with 401: never returned, treated as expired
      * @returns The access token, or null if there is no usable token
+     * @throws {UnreadableTokenError} If there is no usable token, because the current one cannot be decrypted
      */
     async getSyncToken(
         loginData: UserLoginData,
@@ -129,6 +131,13 @@ export class OAuthSyncTokenService {
             if (token) {
                 return token;
             }
+        }
+        const newest = await this.activeLoginService.findOne({
+            where: { loginInstanceFor: { id: loginData.id }, supportsSync: true },
+            order: { created: "DESC" },
+        });
+        if (newest?.isValid && getUnreadableSecretFields(newest.data).length > 0) {
+            throw new UnreadableTokenError();
         }
         return null;
     }
@@ -167,20 +176,7 @@ export class OAuthSyncTokenService {
             }
             return login.data["accessToken"];
         }
-        return this.withLock(login.id, () => this.refreshLocked(login.id, refreshConfig, rejectedTokens));
-    }
-
-    private async withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-        const previous = this.locks.get(key) ?? Promise.resolve();
-        const current = previous.catch(() => undefined).then(fn);
-        this.locks.set(key, current);
-        try {
-            return await current;
-        } finally {
-            if (this.locks.get(key) === current) {
-                this.locks.delete(key);
-            }
-        }
+        return this.mutex.run(login.id, () => this.refreshLocked(login.id, refreshConfig, rejectedTokens));
     }
 
     private async refreshLocked(

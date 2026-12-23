@@ -8,14 +8,17 @@ import { StrategiesService as StrategiesRepository } from "../model/services/str
 import { Strategy } from "./Strategy.js";
 import { OAuthHttpException } from "../errors/OAuthHttpException.js";
 import { AuthException } from "../errors/AuthException.js";
+import { InvalidCallbackError } from "../errors/InvalidCallbackError.js";
 import { Context } from "../util/Context.js";
 import { ActiveLogin } from "../model/postgres/ActiveLogin.entity.js";
+import { KeyedMutex } from "../util/KeyedMutex.js";
 import { compareTimeSafe } from "../util/utils.js";
-import { TokenCheckError } from "./token-check.js";
+import { InstanceConfigError, TokenCheckError } from "./token-check.js";
 
 @Injectable()
 export class StrategiesService {
     private readonly logger = new Logger(this.constructor.name);
+    private readonly imsUserSearchMutex = new KeyedMutex();
 
     constructor(
         private readonly strategiesRepository: StrategiesRepository,
@@ -49,7 +52,10 @@ export class StrategiesService {
                 if (imsUserSearchOnModes.includes(context.flow.getType())) {
                     const loginData = await activeLogin.loginInstanceFor;
                     try {
-                        await this.imsUserFindingService.createAndLinkImsUsersForLoginData(loginData);
+                        // simultaneous searches would each create the missing IMSUsers
+                        await this.imsUserSearchMutex.run(loginData.id, () =>
+                            this.imsUserFindingService.createAndLinkImsUsersForLoginData(loginData),
+                        );
                     } catch (err: any) {
                         this.logger.error(
                             "Error while linking/creating IMSUsers in the backend (Not canceling request):",
@@ -69,16 +75,17 @@ export class StrategiesService {
         req.context.flow.setStrategy(strategy);
 
         const result = await strategy.performAuth(instance, req.context, req, res).catch((err: any) => {
-            throw err instanceof TokenCheckError ? new AuthException(err.message, instance.id) : err;
+            const isForUser = err instanceof TokenCheckError || err instanceof InstanceConfigError;
+            throw isForUser ? new AuthException(err.message, instance.id) : err;
         });
 
         if (strategy.needsRedirectFlow) {
             if (!compareTimeSafe(result.returnedState.csrf, req.context.auth.getCSRF())) {
-                throw new Error("Invalid session-bound CSRF token provided");
+                throw new InvalidCallbackError("Invalid session-bound CSRF token provided");
             }
 
             if (!compareTimeSafe(result.returnedState.flow, req.context.flow.getId())) {
-                throw new Error("Invalid flow-bound CSRF token provided");
+                throw new InvalidCallbackError("Invalid flow-bound CSRF token provided");
             }
         }
 

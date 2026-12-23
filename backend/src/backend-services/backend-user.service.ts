@@ -3,7 +3,7 @@ import { graphql } from "../model/graphql/generated/index.js";
 import { GraphqlService } from "../model/graphql/graphql.service.js";
 import { ActiveLogin } from "../model/postgres/ActiveLogin.entity.js";
 import { LoginUser } from "../model/postgres/LoginUser.entity.js";
-import { LoginState, UserLoginData } from "../model/postgres/UserLoginData.entity.js";
+import { UserLoginData } from "../model/postgres/UserLoginData.entity.js";
 import { UserLoginDataImsUser } from "../model/postgres/UserLoginDataImsUser.entity.js";
 import { ActiveLoginService } from "../model/services/active-login.service.js";
 import { LoginUserService } from "../model/services/login-user.service.js";
@@ -112,6 +112,11 @@ const removeImsUserLinkMutation: TypedDocumentNode<
 export const LINKED_TO_OTHER_USER_MESSAGE =
     "This account is already linked to another Gropius user. Remove it there before linking it here.";
 
+/**
+ * Shown to a user who registers with an account that was linked or registered in the meantime.
+ */
+export const ALREADY_REGISTERED_MESSAGE = "This account is already linked to a Gropius user. Log in instead.";
+
 @Injectable()
 export class BackendUserService {
     private readonly logger = new Logger(BackendUserService.name);
@@ -179,11 +184,24 @@ export class BackendUserService {
         return ids;
     }
 
-    async createNewUser(input: CreateUserInput, isAdmin: boolean): Promise<LoginUser> {
+    /**
+     * Creates a user in the login service and in the backend
+     *
+     * @param input The data of the user
+     * @param isAdmin Whether the user is an admin
+     * @param loginData The login data the user registers with. The user becomes its owner before anything is created
+     *     in the backend, so that of several simultaneous registrations only one creates a user
+     * @returns The created user
+     */
+    async createNewUser(input: CreateUserInput, isAdmin: boolean, loginData?: UserLoginData): Promise<LoginUser> {
         let loginUser = new LoginUser();
         loginUser.username = input.username;
         loginUser.revokeTokensBefore = new Date();
         loginUser = await this.loginUserService.save(loginUser);
+        if (loginData && !(await this.userLoginDataService.claimForUser(loginData.id, loginUser.id))) {
+            await this.loginUserService.remove(loginUser);
+            throw new HttpException(ALREADY_REGISTERED_MESSAGE, HttpStatus.BAD_REQUEST);
+        }
         try {
             const backendUser = await this.graphqlService.request(createNewUserMutation, {
                 input: {
@@ -200,6 +218,12 @@ export class BackendUserService {
             loginUser = await this.loginUserService.save(loginUser);
         } catch (err: any) {
             this.logger.error("Error during user creation in backend. Rolling back created user");
+            if (loginData) {
+                await this.userLoginDataService.update(
+                    { id: loginData.id, user: { id: loginUser.id } },
+                    { user: null },
+                );
+            }
             await this.loginUserService.remove(loginUser);
             throw err;
         }
@@ -300,17 +324,12 @@ export class BackendUserService {
         userToLinkTo: LoginUser,
         loginData: UserLoginData,
     ): Promise<{ loggedInUser: LoginUser; loginData: UserLoginData }> {
-        const owner = await loginData.user;
-        if (owner && owner.id !== userToLinkTo.id) {
+        if (!(await this.userLoginDataService.claimForUser(loginData.id, userToLinkTo.id))) {
             throw new AuthException(LINKED_TO_OTHER_USER_MESSAGE, (await loginData.strategyInstance).id);
         }
-        if (loginData.state == LoginState.WAITING_FOR_REGISTER) {
-            loginData.state = LoginState.VALID;
-        }
+        await this.userLoginDataService.completeRegistration(loginData.id);
 
-        loginData.user = Promise.resolve(userToLinkTo);
-        loginData = await this.userLoginDataService.save(loginData);
-
+        loginData = await this.userLoginDataService.findOneByOrFail({ id: loginData.id });
         userToLinkTo = await this.userService.findOneBy({
             id: userToLinkTo.id,
         });
