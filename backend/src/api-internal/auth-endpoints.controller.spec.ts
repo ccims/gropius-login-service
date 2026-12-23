@@ -436,6 +436,25 @@ describe("a provider that fails while linking or logging in", () => {
         }
     });
 
+    it("does not follow a redirect of the token or profile request", async () => {
+        const good = answers;
+        const browser = new Browser();
+        await browser.startLinking("alice");
+        for (const instance of [jira, github, gitlab]) {
+            for (const failing of ["token", "profile"]) {
+                for (const status of [302, 307]) {
+                    answers = good;
+                    const state = await browser.redirectTo(instance, "register");
+                    answers = { ...good, [failing]: () => status };
+                    const url = await browser.callback(instance, { code: "c", state });
+                    assert.ok(url.searchParams.get("error"), `${instance.type} ${failing} ${status}`);
+                }
+            }
+            assert.equal(await accountsOf(users.alice, instance), 0);
+        }
+        assert.deepEqual(redirectedRequests, []);
+    });
+
     it("also if it reports the error itself", async () => {
         const browser = new Browser();
         await browser.startLinking("alice");

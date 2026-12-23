@@ -166,22 +166,21 @@ export function forgeImsUrlConstraints(descriptor: ForgeUrlDescriptor, instanceC
 }
 
 /**
- * Fetches the user owning the given token, usually from `<api>/user`.
+ * Fetches the user owning the given token, usually from `<api>/user`. Never follows redirects, as the token must not
+ * be sent anywhere else (fetch would forward custom headers even to another host).
  *
  * @param descriptor The forge type
  * @param userUrl The URL of the current user endpoint (`<api>/user`)
  * @param authHeaders The headers that authenticate the request (e.g. `Authorization`)
- * @param options `rejectRedirects`: fail instead of following redirects (for credentials in custom headers, which
- *     fetch would forward to another host); `timeoutMs`: request timeout, default 30 s
+ * @param timeoutMs The request timeout
  * @returns The user, or null if the token is invalid or the response unusable
- * @throws If the instance cannot be reached, redirects (with `rejectRedirects`) or the answer says nothing about
- *     the token
+ * @throws If the instance cannot be reached, redirects, or the answer says nothing about the token
  */
 export async function fetchForgeUser(
     descriptor: ForgeDescriptor,
     userUrl: string,
     authHeaders: Record<string, string>,
-    options: { rejectRedirects?: boolean; timeoutMs?: number } = {},
+    timeoutMs = 30 * 1000,
 ): Promise<ForgeUser | null> {
     const response = await fetch(userUrl, {
         method: "GET",
@@ -190,8 +189,8 @@ export async function fetchForgeUser(
             Accept: "application/json",
             "User-Agent": "gropius-login-service",
         },
-        redirect: options.rejectRedirects ? "error" : "follow",
-        signal: AbortSignal.timeout(options.timeoutMs ?? 30 * 1000),
+        redirect: "error",
+        signal: AbortSignal.timeout(timeoutMs),
     });
     const user = await readTokenOwner(response);
     return user && descriptor.parseUser(user);

@@ -177,11 +177,8 @@ export abstract class ForgeTokenStrategy extends Strategy {
         let user: ForgeUser | null;
         try {
             apiUrl = resolveForgeUrls(this.descriptor, strategyInstance.instanceConfig).apiUrl;
-            // the token is sent in a request header: never follow redirects (it could be forwarded to another host)
-            user = await fetchForgeUser(this.descriptor, `${apiUrl}/user`, this.descriptor.patHeaders(trimmedToken), {
-                rejectRedirects: true,
-                timeoutMs: 15 * 1000,
-            });
+            const authHeaders = this.descriptor.patHeaders(trimmedToken);
+            user = await fetchForgeUser(this.descriptor, `${apiUrl}/user`, authHeaders, 15 * 1000);
         } catch (err: any) {
             this.forgeLogger.warn(`Could not validate token at ${apiUrl ?? "?"}/user: ${err?.message ?? err}`);
             throw new TokenCheckError(this.descriptor.productName);

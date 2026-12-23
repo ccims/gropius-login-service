@@ -224,17 +224,21 @@ export class GithubStrategyService extends StrategyUsingPassport {
         profile: any,
         done: (err, user: AuthResult | false, info) => void,
     ) {
-        const username = profile.username;
+        // the library also takes the body of a redirect (302) as the profile
+        const githubId = toGithubId(profile.id);
+        if (githubId === undefined || !profile.username) {
+            return done(null, false, { message: "Could not load user profile from GitHub" });
+        }
         const dataActiveLogin = oauthActiveLoginDataFromTokenResponse(accessToken, refreshToken, params);
         const dataUserLoginData = {
-            username,
-            github_id: parseInt(profile.id),
+            username: profile.username,
+            github_id: githubId,
             github_node_id: profile.nodeId,
             email: profile.emails?.[0]?.value,
             displayName: profile.displayName,
         };
         const loginDataCandidates = await this.loginDataService.findForStrategyWithDataContaining(strategyInstance, {
-            github_id: parseInt(profile.id),
+            github_id: githubId,
             github_node_id: profile.nodeId,
         });
         if (loginDataCandidates.length != 1) {
