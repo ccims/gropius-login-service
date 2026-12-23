@@ -53,8 +53,4 @@ export class ActiveLoginAccess {
     })
     @ApiHideProperty()
     activeLogin: ActiveLogin;
-
-    assert() {
-        if (!this.isValid) throw new Error("Access is not valid");
-    }
 }

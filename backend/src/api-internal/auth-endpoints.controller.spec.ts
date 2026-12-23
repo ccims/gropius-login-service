@@ -445,3 +445,50 @@ describe("a provider that fails while linking or logging in", () => {
         assert.match(url.searchParams.get("error"), /could not be completed/);
     });
 });
+
+describe("refreshing a session", () => {
+    async function login() {
+        const browser = new Browser();
+        await browser.startLogin();
+        const code = (await browser.passwordLogin("alice")).searchParams.get("code");
+        const { json } = await browser.request("/auth/oauth/token", {
+            grant_type: "authorization_code",
+            client_id: "gropius-auth-client",
+            code,
+            code_verifier: CODE_VERIFIER,
+        });
+        assert.ok(json.refresh_token, JSON.stringify(json));
+        return (refreshToken = json.refresh_token) =>
+            browser.request("/auth/oauth/token", {
+                grant_type: "refresh_token",
+                client_id: "gropius-auth-client",
+                refresh_token: refreshToken,
+            });
+    }
+
+    it("works, and only once per token", async () => {
+        const refresh = await login();
+        assert.ok((await refresh()).json.access_token);
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const { status, json } = await refresh();
+            assert.equal(status, 400);
+            assert.equal(json.error, "invalid_grant");
+        }
+    });
+
+    it("asks to log in again if the login was deleted, is invalid or expired", async () => {
+        const changes = [
+            () => dataSource.manager.deleteAll(ActiveLogin),
+            () => dataSource.manager.updateAll(ActiveLogin, { isValid: false }),
+            () => dataSource.manager.updateAll(ActiveLogin, { expires: new Date(0) }),
+        ];
+        for (const change of changes) {
+            const refresh = await login();
+            await change();
+            const { status, json } = await refresh();
+            assert.equal(status, 400);
+            assert.equal(json.error, "invalid_grant");
+            assert.match(json.error_description, /log in again/i);
+        }
+    });
+});
