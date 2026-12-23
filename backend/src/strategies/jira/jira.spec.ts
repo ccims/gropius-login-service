@@ -68,6 +68,8 @@ beforeEach(() => {
     const activeLoginService = {
         findValidForLoginDataSortedByExpiration: async () =>
             [...activeLogins.values()].filter((row) => row.isValid).map(load),
+        findOne: async () =>
+            [...activeLogins.values()].map(load).sort((a, b) => b.created.getTime() - a.created.getTime())[0],
         save,
     } as any;
     const repository = { findOne: async ({ where }) => load(activeLogins.get(where.id)), save };

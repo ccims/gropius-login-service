@@ -94,6 +94,15 @@ class UnreadableSecrets {
 }
 
 /**
+ * There is no usable token, because the stored one cannot be decrypted. Its owner has to link the account again.
+ */
+export class UnreadableTokenError extends Error {
+    constructor() {
+        super("The stored token cannot be decrypted");
+    }
+}
+
+/**
  * Key of the {@link UnreadableSecrets} in loaded data; never stored.
  * Not a symbol, as TypeORM only copies string keys before it calls the transformer.
  */

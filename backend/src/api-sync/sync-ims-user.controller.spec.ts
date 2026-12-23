@@ -9,7 +9,7 @@ import { ImsUserFindingService } from "../backend-services/ims-user-finding.serv
 import { StrategiesService } from "../model/services/strategies.service.js";
 import { GitlabTokenStrategyService } from "../strategies/gitlab-token/gitlab-token.service.js";
 import { checkAndExtendForgeConfig, GITLAB_DESCRIPTOR } from "../strategies/forge/forge-config.js";
-import { LoginDataCipher } from "../util/login-data-encryption.js";
+import { LoginDataCipher, UnreadableTokenError } from "../util/login-data-encryption.js";
 import { LoginState, UserLoginData } from "../model/postgres/UserLoginData.entity.js";
 import { StrategyInstance } from "../model/postgres/StrategyInstance.entity.js";
 
@@ -256,6 +256,16 @@ describe("SyncImsUserController.getIMSToken", () => {
         assert.equal(result.isImsUserKnown, true);
         assert.match(result.message, /cannot be decrypted/);
         assert.ok(!JSON.stringify(result).includes(encrypted.token));
+    });
+
+    it("tells that the token of an OAuth login cannot be decrypted", async () => {
+        const strategy = controller["strategyService"].getStrategyByName("gitlab-token");
+        strategy.getSyncDataForLoginData = async () => {
+            throw new UnreadableTokenError();
+        };
+        const result = await controller.getIMSToken("imsuser-good", "ims-good");
+        assert.equal(result.token, null);
+        assert.match(result.message, /cannot be decrypted/);
     });
 
     it("logs a failed login data load once, without an unhandled rejection (L-1)", async () => {

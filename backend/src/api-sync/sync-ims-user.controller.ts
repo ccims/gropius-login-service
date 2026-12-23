@@ -23,15 +23,15 @@ import {
 import { OpenApiTag } from "../util/openapi-tag.js";
 import { LinkImsUsersInputDto } from "./dto/link-ims-users-input.dto.js";
 import { LoginState, UserLoginData } from "../model/postgres/UserLoginData.entity.js";
-import { getUnreadableSecretFields } from "../util/login-data-encryption.js";
+import { getUnreadableSecretFields, UnreadableTokenError } from "../util/login-data-encryption.js";
 
-/**
- * Reason for an IMSUser that exists in Gropius but is not linked to any login data of the login service.
- */
 const UNREADABLE_TOKEN_MESSAGE =
     "The stored token of the ims user cannot be decrypted (encryption key changed?), " +
     "its owner has to link the account again";
 
+/**
+ * Reason for an IMSUser that exists in Gropius but is not linked to any login data of the login service.
+ */
 const NOT_LINKED_MESSAGE =
     "The ims user is not linked to any login data " +
     "(link its IMS account to a Gropius user in the login service, e.g. as sync account)";
@@ -229,6 +229,9 @@ export class SyncImsUserController {
                 reason: data?.token ? undefined : (data?.message ?? "No sync token available for this ims user"),
             };
         } catch (err: any) {
+            if (err instanceof UnreadableTokenError) {
+                return { reason: UNREADABLE_TOKEN_MESSAGE };
+            }
             this.logger.warn(`Error while getting the sync token of login data ${loginData.id}`, err);
             return { reason: "Error while getting the sync token" };
         }

@@ -2,7 +2,7 @@ import { Injectable, Logger } from "@nestjs/common";
 import { DataSource } from "typeorm";
 import { ActiveLogin } from "../model/postgres/ActiveLogin.entity.js";
 import { UserLoginData } from "../model/postgres/UserLoginData.entity.js";
-import { getUnreadableSecretFields } from "../util/login-data-encryption.js";
+import { getUnreadableSecretFields, UnreadableTokenError } from "../util/login-data-encryption.js";
 import { ActiveLoginService } from "../model/services/active-login.service.js";
 
 /**
@@ -115,6 +115,7 @@ export class OAuthSyncTokenService {
      * @param refreshConfig How to refresh tokens; null if the strategy cannot refresh
      * @param rejectedTokens Access tokens the IMS answered with 401: never returned, treated as expired
      * @returns The access token, or null if there is no usable token
+     * @throws {UnreadableTokenError} If there is no usable token, because the current one cannot be decrypted
      */
     async getSyncToken(
         loginData: UserLoginData,
@@ -129,6 +130,13 @@ export class OAuthSyncTokenService {
             if (token) {
                 return token;
             }
+        }
+        const newest = await this.activeLoginService.findOne({
+            where: { loginInstanceFor: { id: loginData.id }, supportsSync: true },
+            order: { created: "DESC" },
+        });
+        if (newest?.isValid && getUnreadableSecretFields(newest.data).length > 0) {
+            throw new UnreadableTokenError();
         }
         return null;
     }

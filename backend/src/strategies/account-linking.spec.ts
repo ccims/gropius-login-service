@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { inspect } from "node:util";
 import { HttpException, Logger } from "@nestjs/common";
-import { DataSource, getMetadataArgsStorage } from "typeorm";
+import { DataSource, getMetadataArgsStorage, Not } from "typeorm";
 import { UpdateActionController } from "../api-internal/update-action.controller.js";
 import { BackendUserService } from "../backend-services/backend-user.service.js";
 import { ImsUserFindingService } from "../backend-services/ims-user-finding.service.js";
@@ -27,7 +27,11 @@ import { StrategyInstanceService } from "../model/services/strategy-instance.ser
 import { UserLoginDataImsUserService } from "../model/services/user-login-data-ims-user.js";
 import { UserLoginDataService } from "../model/services/user-login-data.service.js";
 import { Context, FlowKind, FlowState } from "../util/Context.js";
-import { ENCRYPTED_VALUE_PREFIX, LOGIN_DATA_ENCRYPTION_KEY_ENV } from "../util/login-data-encryption.js";
+import {
+    ENCRYPTED_VALUE_PREFIX,
+    LOGIN_DATA_ENCRYPTION_KEY_ENV,
+    UnreadableTokenError,
+} from "../util/login-data-encryption.js";
 import { FlowType } from "./AuthResult.js";
 import { GithubTokenStrategyService } from "./github-token/github-token.service.js";
 import { GitlabTokenStrategyService } from "./gitlab-token/gitlab-token.service.js";
@@ -823,7 +827,7 @@ describe("tokens that cannot be decrypted (encryption key lost or changed)", () 
         assert.ok(before.accessToken.startsWith(ENCRYPTED_VALUE_PREFIX));
 
         process.env[LOGIN_DATA_ENCRYPTION_KEY_ENV] = NEW_KEY;
-        assert.equal(await syncToken(await onlyLoginData()), null);
+        await assert.rejects(syncToken(await onlyLoginData()), UnreadableTokenError);
         await activeLoginService.extendExpiration(await activeLoginService.findOneByOrFail({ id: old.id }));
         assert.deepEqual(await stored("active_login", old.id), before);
         assert.equal((await activeLoginService.findOneByOrFail({ id: old.id })).isValid, true);
@@ -832,6 +836,9 @@ describe("tokens that cannot be decrypted (encryption key lost or changed)", () 
         atlassianAnswers("a:1", "new-secret");
         await link(jira, users.alice, FlowType.REGISTER_WITH_SYNC);
         assert.equal(await syncToken(await onlyLoginData()), "new-secret");
+        // now the reason is another one
+        await activeLoginService.update({ id: Not(old.id) }, { isValid: false });
+        assert.equal(await syncToken(await onlyLoginData()), null);
 
         process.env[LOGIN_DATA_ENCRYPTION_KEY_ENV] = OLD_KEY;
         assert.equal(await syncToken(await onlyLoginData()), "old-secret");
@@ -848,7 +855,10 @@ describe("tokens that cannot be decrypted (encryption key lost or changed)", () 
         await dataSource.query(`UPDATE "active_login" SET "data" = jsonb(?)`, [JSON.stringify(data)]);
         process.env[LOGIN_DATA_ENCRYPTION_KEY_ENV] = NEW_KEY;
         const oauth = new OAuthSyncTokenService(activeLoginService, dataSource);
-        assert.equal(await oauth.getSyncToken(await onlyLoginData(), { tokenUrl: "https://x.example" } as any), null);
+        await assert.rejects(
+            oauth.getSyncToken(await onlyLoginData(), { tokenUrl: "https://x.example" } as any),
+            UnreadableTokenError,
+        );
         assert.equal((await activeLoginService.findOneByOrFail({ id: login.id })).isValid, true);
         assert.equal((await stored("active_login", login.id)).refreshToken, row.refreshToken);
     });
