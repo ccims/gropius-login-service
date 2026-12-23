@@ -20,6 +20,7 @@ import {
     toJiraId,
 } from "./jira-config.js";
 import type { Schema } from "jtd";
+import { SECRET_PLACEHOLDER } from "../instance-config-secrets.js";
 
 /**
  * A site from Atlassian's accessible-resources. `id` is the cloud id used in API URLs
@@ -143,6 +144,10 @@ export class JiraStrategyService extends StrategyUsingPassport {
         }
 
         return super.checkAndExtendInstanceConfig(instanceConfig);
+    }
+
+    protected override getSecretTargetUrls(instance: StrategyInstance): string[] {
+        return [instance.instanceConfig["tokenUrl"]];
     }
 
     override async getSyncDataForLoginData(
@@ -351,7 +356,7 @@ export class JiraStrategyService extends StrategyUsingPassport {
             cloudIdUrl: instance.instanceConfig["cloudIdUrl"],
             userProfileUrl: instance.instanceConfig["userProfileUrl"],
             clientId: instance.instanceConfig["clientId"],
-            clientSecret: "**********",
+            clientSecret: SECRET_PLACEHOLDER,
         };
     }
 }

@@ -20,6 +20,7 @@ import {
     resolveGithubUrls,
     toGithubId,
 } from "./github-config.js";
+import { SECRET_PLACEHOLDER } from "../instance-config-secrets.js";
 import { checkScopes } from "../oauth-scopes.js";
 
 /**
@@ -134,6 +135,10 @@ export class GithubStrategyService extends StrategyUsingPassport {
             userProfileUrl: config["userProfileUrl"] || `${apiUrl}/user`,
             userEmailUrl: config["userEmailUrl"] || `${apiUrl}/user/emails`,
         };
+    }
+
+    protected override getSecretTargetUrls(instance: StrategyInstance): string[] {
+        return [this.resolveUrls(instance).tokenUrl];
     }
 
     /**
@@ -275,7 +280,7 @@ export class GithubStrategyService extends StrategyUsingPassport {
             userProfileUrl: config["userProfileUrl"] ?? null,
             userEmailUrl: config["userEmailUrl"] ?? null,
             clientId: config["clientId"],
-            clientSecret: "**********",
+            clientSecret: SECRET_PLACEHOLDER,
             loginScopes: config["loginScopes"] ?? null,
             syncScopes: config["syncScopes"] ?? null,
         };

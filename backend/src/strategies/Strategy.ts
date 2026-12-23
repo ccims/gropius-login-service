@@ -8,6 +8,7 @@ import { StrategyInstanceService } from "../model/services/strategy-instance.ser
 import type { AuthResult } from "./AuthResult.js";
 import type { Schema } from "jtd";
 import { Context } from "../util/Context.js";
+import { findSecretPlaceholders, findUrls, restoreSecrets } from "./instance-config-secrets.js";
 
 export interface StrategyVariable {
     name: string;
@@ -139,6 +140,79 @@ export abstract class Strategy {
         }
     }
 
+    /**
+     * The URLs the secrets of an instance config (e.g. the client secret) are sent to. If one of another origin is
+     * added, the admin has to enter the secrets again.
+     *
+     * Default: all URLs of the config. Strategies should override it, so that only the relevant ones count.
+     *
+     * @param instance The strategy instance
+     */
+    protected getSecretTargetUrls(instance: StrategyInstance): string[] {
+        return findUrls(instance.instanceConfig);
+    }
+
+    private isSecretSentElsewhere(stored: StrategyInstance, instanceConfig: object): boolean {
+        const updated = Object.assign(new StrategyInstance(this.typeName), { instanceConfig });
+        const getOrigins = (instance: StrategyInstance) =>
+            this.getSecretTargetUrls(instance).map((url) => new URL(url).origin);
+        try {
+            const known = getOrigins(stored);
+            return getOrigins(updated).some((origin) => !known.includes(origin));
+        } catch {
+            // it is not known where the secret was sent to
+            return true;
+        }
+    }
+
+    /**
+     * Checks a config given by an admin, and completes it with defaults and, on an update, with the stored secrets
+     * (the admin only gets a placeholder of them, see {@link getCensoredInstanceConfig}).
+     *
+     * @param input The config as given. Not modified
+     * @param stored The instance to update, undefined for a new one
+     * @returns The config to store
+     * @throws If the config is invalid. The message contains no values
+     */
+    private prepareInstanceConfig(input: object, stored: StrategyInstance | undefined): object {
+        const config = structuredClone(input);
+        let restoredSecrets: string[] = [];
+        if (stored) {
+            restoredSecrets = restoreSecrets(config, stored.instanceConfig, this.getCensoredInstanceConfig(stored));
+        }
+        const placeholders = findSecretPlaceholders(config);
+        if (placeholders.length > 0) {
+            throw new Error(
+                `${placeholders.join(", ")}: this is only the placeholder shown instead of a secret. ` +
+                    "Enter the secret itself.",
+            );
+        }
+        const result = this.checkAndExtendInstanceConfig(config);
+        if (restoredSecrets.length > 0 && this.isSecretSentElsewhere(stored, result)) {
+            throw new Error(
+                `${restoredSecrets.join(", ")}: with this change, the stored secret would be sent to ` +
+                    "another address. Enter the secret again.",
+            );
+        }
+        return result;
+    }
+
+    /**
+     * Earlier versions stored the placeholder instead of the secret when an instance was edited.
+     *
+     * @returns What has to be configured before the instance can be used, or null
+     */
+    getMissingSecretMessage(instance: StrategyInstance): string | null {
+        const missing = findSecretPlaceholders(instance.instanceConfig);
+        if (missing.length == 0) {
+            return null;
+        }
+        return (
+            "The configuration of this strategy instance is incomplete: " +
+            `an administrator has to enter ${missing.join(", ")} again.`
+        );
+    }
+
     async createOrUpdateNewInstance(
         input: CreateStrategyInstanceInput | UpdateStrategyInstanceInput,
         instanceToUpdate?: StrategyInstance,
@@ -155,7 +229,7 @@ export abstract class Strategy {
         let resultingInstanceConfig: object;
         if (createNew || input.instanceConfig) {
             try {
-                resultingInstanceConfig = this.checkAndExtendInstanceConfig(input.instanceConfig || {});
+                resultingInstanceConfig = this.prepareInstanceConfig(input.instanceConfig || {}, instanceToUpdate);
             } catch (err: any) {
                 throw new HttpException(err?.message || "Instance config invalid", HttpStatus.BAD_REQUEST);
             }
@@ -362,6 +436,7 @@ export abstract class Strategy {
 
     /**
      * Returns the instance config of the strategy instance, but with sensitive data censored.
+     * Secrets must be replaced by {@link SECRET_PLACEHOLDER}: it is how they are recognized when the config is edited.
      *
      * **WARNING**: The result of this function WILL be exposed to the user.
      *

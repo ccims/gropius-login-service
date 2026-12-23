@@ -13,6 +13,7 @@ import { checkUrl } from "../../util/forge-urls.js";
 import { FlowType, type AuthResult } from "../AuthResult.js";
 import { StrategyUsingPassport } from "../StrategyUsingPassport.js";
 import { OAuthSyncTokenService, oauthActiveLoginDataFromTokenResponse } from "../oauth-sync-token.service.js";
+import { SECRET_PLACEHOLDER } from "../instance-config-secrets.js";
 import { checkScopes } from "../oauth-scopes.js";
 import {
     checkAndExtendForgeConfig,
@@ -124,6 +125,10 @@ export abstract class ForgeOAuthStrategy extends StrategyUsingPassport {
             tokenUrl: config["tokenUrl"] || `${baseUrl}${this.descriptor.tokenPath}`,
             userProfileUrl: config["userProfileUrl"] || `${apiUrl}/user`,
         };
+    }
+
+    protected override getSecretTargetUrls(instance: StrategyInstance): string[] {
+        return [this.resolveUrls(instance).tokenUrl];
     }
 
     protected override getAdditionalPassportOptions(
@@ -258,7 +263,7 @@ export abstract class ForgeOAuthStrategy extends StrategyUsingPassport {
             baseUrl: config["baseUrl"] ?? null,
             apiUrl: config["apiUrl"] ?? null,
             clientId: config["clientId"],
-            clientSecret: "**********",
+            clientSecret: SECRET_PLACEHOLDER,
             authorizationUrl: config["authorizationUrl"] ?? null,
             tokenUrl: config["tokenUrl"] ?? null,
             userProfileUrl: config["userProfileUrl"] ?? null,

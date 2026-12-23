@@ -517,6 +517,28 @@ describe("a provider that fails while linking or logging in", () => {
     });
 });
 
+describe("an instance whose secret was overwritten by the placeholder", () => {
+    it("says what to configure instead of asking the provider", async () => {
+        for (const instance of [jira, github, gitlab]) {
+            instance.instanceConfig = { ...instance.instanceConfig, clientSecret: "**********" };
+            await dataSource.manager.save(instance);
+            for (const link of [true, false]) {
+                const browser = new Browser();
+                await (link ? browser.startLinking("alice") : browser.startLogin());
+                const { url } = await browser.request(
+                    `/auth/api/internal/auth/redirect/${instance.id}/${link ? "register" : "login"}`,
+                    await browser.tokens(),
+                );
+                assert.equal(url.pathname, link ? "/auth/flow/register-additional" : "/auth/flow/login");
+                assert.match(url.searchParams.get("error"), /administrator has to enter clientSecret again/);
+                if (!link) {
+                    assert.ok((await browser.passwordLogin("alice")).searchParams.get("code"));
+                }
+            }
+        }
+    });
+});
+
 describe("refreshing a session", () => {
     async function login() {
         const browser = new Browser();
