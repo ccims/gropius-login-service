@@ -152,6 +152,14 @@ export abstract class Strategy {
         return findUrls(instance.instanceConfig);
     }
 
+    /**
+     * Called before an instance is updated: removes entries of earlier versions that are of no use anymore.
+     *
+     * @param instanceConfig The new instance config. To be modified in place
+     * @param storedConfig The current instance config
+     */
+    protected removeOutdatedConfig(instanceConfig: object, storedConfig: object): void {}
+
     private isSecretSentElsewhere(stored: StrategyInstance, instanceConfig: object): boolean {
         const updated = Object.assign(new StrategyInstance(this.typeName), { instanceConfig });
         const getOrigins = (instance: StrategyInstance) =>
@@ -179,6 +187,7 @@ export abstract class Strategy {
         let restoredSecrets: string[] = [];
         if (stored) {
             restoredSecrets = restoreSecrets(config, stored.instanceConfig, this.getCensoredInstanceConfig(stored));
+            this.removeOutdatedConfig(config, stored.instanceConfig);
         }
         const placeholders = findSecretPlaceholders(config);
         if (placeholders.length > 0) {

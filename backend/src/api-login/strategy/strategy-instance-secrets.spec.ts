@@ -273,3 +273,45 @@ describe("nested secrets", () => {
         await assertRefused(id, (edited) => edited.keys.shift(), /keys\.0\.key.*placeholder/);
     });
 });
+
+describe("a Jira instance of an earlier version (root-url)", () => {
+    const OLD = "https://jira.example.org";
+    for (const type of ["jira", "jira-token-cloud", "jira-token-datacenter"]) {
+        const credentials =
+            type == "jira" ? { ...CREDENTIALS, tokenUrl: "https://auth.atlassian.com/oauth/token" } : {};
+        const filterAfter = async (storedFilter: object, storedConfig: object, change: (config: any) => void) => {
+            const id = await store(type, { ...credentials, ...storedConfig, imsTemplatedFieldsFilter: storedFilter });
+            const { status, json } = await edit(id, change);
+            assert.equal(status, 200, json.message);
+            return (await stored(id)).imsTemplatedFieldsFilter;
+        };
+
+        it(`${type}: loses root-url when baseUrl is set`, async () => {
+            for (const baseUrl of [OLD, "https://moved.example.org"]) {
+                const setBaseUrl = (config: any) => (config.baseUrl = baseUrl);
+                assert.deepEqual(await filterAfter({ "root-url": OLD }, {}, setBaseUrl), { "jira-url": baseUrl });
+                assert.deepEqual(await filterAfter({ "root-url": OLD, name: "Jira" }, {}, setBaseUrl), {
+                    name: "Jira",
+                    "jira-url": baseUrl,
+                });
+            }
+        });
+
+        it(`${type}: loses it with the next change if baseUrl was set before`, async () => {
+            const filter = { "root-url": `${OLD}/`, "jira-url": OLD };
+            const rename = (config: any) => (config.imsTemplateNames = ["Jira"]);
+            assert.deepEqual(await filterAfter(filter, { baseUrl: OLD }, rename), { "jira-url": OLD });
+        });
+
+        it(`${type}: keeps a root-url that was set on purpose`, async () => {
+            const add = (config: any) => (config.imsTemplatedFieldsFilter["root-url"] = OLD);
+            const filter = { "jira-url": OLD, name: "Jira" };
+            assert.deepEqual(await filterAfter(filter, { baseUrl: OLD }, add), { ...filter, "root-url": OLD });
+            const other = { "jira-url": OLD, "root-url": "https://something.example.org" };
+            const rename = (config: any) => (config.imsTemplateNames = ["Jira"]);
+            assert.deepEqual(await filterAfter(other, { baseUrl: OLD }, rename), other);
+            const id = await create(type, { baseUrl: OLD, imsTemplatedFieldsFilter: { "root-url": OLD } });
+            assert.deepEqual((await stored(id)).imsTemplatedFieldsFilter, { "jira-url": OLD, "root-url": OLD });
+        });
+    }
+});

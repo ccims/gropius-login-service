@@ -16,6 +16,7 @@ import {
     checkAndExtendJiraConfig,
     jiraImsUrlConstraints,
     jiraUrlConfigSchema,
+    removeOutdatedRootUrl,
     resolveJiraUrls,
     toJiraId,
 } from "./jira-config.js";
@@ -148,6 +149,10 @@ export class JiraStrategyService extends StrategyUsingPassport {
 
     protected override getSecretTargetUrls(instance: StrategyInstance): string[] {
         return [instance.instanceConfig["tokenUrl"]];
+    }
+
+    protected override removeOutdatedConfig(instanceConfig: object, storedConfig: object): void {
+        removeOutdatedRootUrl(instanceConfig, storedConfig);
     }
 
     override async getSyncDataForLoginData(
