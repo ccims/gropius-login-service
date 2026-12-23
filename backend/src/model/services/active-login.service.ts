@@ -13,7 +13,9 @@ export class ActiveLoginService extends Repository<ActiveLogin> {
 
     async extendExpiration(activeLogin: ActiveLogin): Promise<ActiveLogin> {
         activeLogin.extendExpiration();
-        return this.save(activeLogin);
+        // not saved as a whole, as this would also write back what was changed since it was loaded
+        await this.update({ id: activeLogin.id }, { expires: activeLogin.expires });
+        return activeLogin;
     }
 
     async findValidForLoginDataSortedByExpiration(

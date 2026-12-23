@@ -1021,6 +1021,51 @@ describe("the same account at the same moment", () => {
     });
 });
 
+describe("linking again without sync", () => {
+    it("takes back the permission for the sync, a login does not", async () => {
+        const jira = await createInstance("jira", JIRA_OAUTH);
+        atlassianAnswers("a:2", "other");
+        await link(jira, users.alice, FlowType.REGISTER_WITH_SYNC);
+        const other = await onlyLoginData();
+        atlassianAnswers("a:1", "first");
+        await link(jira, users.alice, FlowType.REGISTER_WITH_SYNC);
+        const [linked] = await loginDataService.findForStrategyWithDataContaining(jira, { jira_id: "a:1" });
+        await strategiesService.use(request(jira, FlowType.LOGIN), {} as any);
+        assert.equal(await syncToken(linked), "first");
+
+        await assert.rejects(link(jira, users.bob, FlowType.REGISTER));
+        assert.equal(await syncToken(linked), "first", "another user changes nothing");
+
+        await link(jira, users.alice, FlowType.REGISTER);
+        assert.equal(await syncToken(linked), null);
+        assert.equal(await syncToken(other), "other");
+        assert.equal(await activeLoginService.countBy({ isValid: true }), 4, "the logins stay valid");
+
+        await link(jira, users.alice, FlowType.REGISTER_WITH_SYNC);
+        assert.equal(await syncToken(linked), "first");
+    });
+
+    it("is not undone by a request that loaded the login before", async () => {
+        const jira = await createInstance("jira", JIRA_OAUTH);
+        atlassianAnswers("a:1", "first");
+        await link(jira, users.alice, FlowType.REGISTER_WITH_SYNC);
+        const [login] = await activeLoginService.find();
+        await link(jira, users.alice, FlowType.REGISTER);
+        await activeLoginService.extendExpiration(login);
+        assert.equal(await syncToken(await onlyLoginData()), null);
+    });
+
+    it("does not take it back if the user was not asked, as the instance does not sync", async () => {
+        const jira = await createInstance("jira", JIRA_OAUTH);
+        atlassianAnswers("a:1", "first");
+        await link(jira, users.alice, FlowType.REGISTER_WITH_SYNC);
+        jira.isSyncActive = false;
+        await dataSource.getRepository(StrategyInstance).save(jira);
+        await link(jira, users.alice, FlowType.REGISTER);
+        assert.equal(await syncToken(await onlyLoginData()), "first");
+    });
+});
+
 describe("a Jira instance from before the Jira rework (root-url)", () => {
     for (const type of ["jira-token-cloud", "jira-token-datacenter"]) {
         it(`${type}: says what to configure`, async () => {

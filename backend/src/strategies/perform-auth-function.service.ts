@@ -100,7 +100,8 @@ export class PerformAuthFunctionService {
 
     /**
      * The user links an account that is already known: stores the new credentials in the existing login data.
-     * Only here an existing account can (again) be allowed to be used by the sync, if the user asks for it.
+     * Only here an existing account can (again) be allowed to be used by the sync, if the user asks for it, or no
+     * longer be allowed, if the user was asked and does not want it.
      */
     private async linkExistingAccount(
         manager: EntityManager,
@@ -117,6 +118,13 @@ export class PerformAuthFunctionService {
         loginData.data = data;
 
         const flowType = context.flow.getType();
+        if (flowType == FlowType.REGISTER && strategy.canSync && instance.isSyncActive) {
+            await manager.update(
+                ActiveLogin,
+                { loginInstanceFor: { id: loginData.id }, supportsSync: true },
+                { supportsSync: false },
+            );
+        }
         const supportsSync = strategy.canSync && flowType == FlowType.REGISTER_WITH_SYNC;
         return this.createActiveLogin(manager, instance, authResult.dataActiveLogin, loginData, supportsSync);
     }
