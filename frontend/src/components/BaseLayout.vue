@@ -16,11 +16,11 @@
             </div>
         </div>
         <div class="main d-flex flex-grow-1 mb-3">
-            <div class="left-bar d-none d-md-block" />
+            <div class="left-bar" />
             <v-sheet color="surface" class="content w-0 flex-grow-1" rounded="xl">
                 <slot name="content"></slot>
             </v-sheet>
-            <div class="right-bar d-none d-md-block" />
+            <div class="right-bar" />
         </div>
         <div
             v-if="legalInformation?.length ?? 0 > 0"
@@ -114,6 +114,11 @@ onMounted(async () => {
     .root {
         padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
             env(safe-area-inset-left);
+    }
+
+    .left-bar,
+    .right-bar {
+        display: none;
     }
 
     .legal-link {

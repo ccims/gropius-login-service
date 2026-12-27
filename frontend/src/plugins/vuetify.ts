@@ -30,8 +30,8 @@ export default createVuetify({
     },
     blueprint: md3,
     display: {
-        // phones and tablets, the same as in the main frontend
-        mobileBreakpoint: "md"
+        // phones, also in landscape (up to 956 px), and tablets, the same limit as $mobile in styles/_breakpoints.scss
+        mobileBreakpoint: 960
     },
     aliases: {
         FAB: VBtn,

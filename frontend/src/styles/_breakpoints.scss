@@ -1,14 +1,14 @@
 /**
  * src/styles/_breakpoints.scss
  *
- * Media queries for small screens, made of the breakpoints Vuetify uses for `useDisplay()` and its classes.
+ * Media queries for small screens, the same as what `useDisplay()` of Vuetify reports.
  */
 
 @use "sass:map";
 @use "vuetify/settings";
 
 /// Phones and tablets, `useDisplay().mobile` in scripts
-$mobile: map.get(settings.$display-breakpoints, "sm-and-down");
+$mobile: "(max-width: 959.98px)";
 
 /// Phones, in portrait (`xs`) or landscape (wider than `xs`, but hardly any height)
-$phone: "#{map.get(settings.$display-breakpoints, 'xs')}, (max-height: 479.98px) and #{map.get(settings.$display-breakpoints, 'md-and-down')}";
+$phone: "#{map.get(settings.$display-breakpoints, 'xs')}, (max-height: 479.98px) and #{$mobile}";

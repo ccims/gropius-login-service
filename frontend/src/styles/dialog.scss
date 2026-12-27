@@ -29,6 +29,7 @@
         height: var(--visual-viewport-height, 100dvh) !important;
         max-height: none !important;
         margin: 0;
+        container-type: size;
     }
 
     .v-dialog > .v-overlay__content > .v-card {
@@ -44,8 +45,8 @@
         border-radius: 0;
         overflow: hidden auto;
         overscroll-behavior: contain;
-        // focused fields must not end up below the title or the actions
-        scroll-padding: 72px 0 80px;
+        // focused fields must not end up below the title or the actions, which may take two lines
+        scroll-padding: 72px 0 128px;
 
         // the title and the actions cover the content that scrolls below them
         > .v-card-title {
@@ -71,6 +72,18 @@
         > .v-card-text {
             flex: 0 0 auto;
             padding-inline: 16px;
+        }
+    }
+
+    // in landscape, the on-screen keyboard leaves no room for a title and actions that stay
+    @container (max-height: 260px) {
+        .v-dialog > .v-overlay__content > .v-card {
+            scroll-padding: 12px 0;
+
+            > .v-card-title,
+            > .v-card-actions {
+                position: static;
+            }
         }
     }
 }
