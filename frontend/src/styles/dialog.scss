@@ -1,0 +1,76 @@
+/**
+ * src/styles/dialog.scss
+ *
+ * Layout of all dialogs on small screens, imported once by main.ts. Every dialog is a v-dialog with a v-card that holds
+ * a title, the content and actions, so the layout is applied to that structure here instead of in every dialog.
+ *
+ * On phones (portrait or landscape) a dialog fills the visible part of the screen: the card scrolls, the title and the
+ * actions stay. The height comes from the visual viewport (see util/visualViewport.ts), as the on-screen keyboard does
+ * not shrink the layout viewport on every platform.
+ */
+
+@use "@/styles/breakpoints";
+
+@media #{breakpoints.$mobile}, #{breakpoints.$phone} {
+    .v-dialog .v-card-title {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+}
+
+@media #{breakpoints.$phone} {
+    .v-dialog:has(> .v-overlay__content > .v-card) > .v-overlay__content {
+        position: absolute;
+        top: var(--visual-viewport-top, 0px) !important;
+        left: 0 !important;
+        width: 100% !important;
+        min-width: 0 !important;
+        max-width: none !important;
+        height: var(--visual-viewport-height, 100dvh) !important;
+        max-height: none !important;
+        margin: 0;
+    }
+
+    .v-dialog > .v-overlay__content > .v-card {
+        --dialog-inset-left: max(4px, env(safe-area-inset-left));
+        --dialog-inset-right: max(4px, env(safe-area-inset-right));
+
+        flex: 1 1 100%;
+        width: 100%;
+        max-width: none !important;
+        height: 100%;
+        max-height: none;
+        padding: 0 var(--dialog-inset-right) 0 var(--dialog-inset-left);
+        border-radius: 0;
+        overflow: hidden auto;
+        overscroll-behavior: contain;
+        // focused fields must not end up below the title or the actions
+        scroll-padding: 72px 0 80px;
+
+        // the title and the actions cover the content that scrolls below them
+        > .v-card-title {
+            position: sticky;
+            top: 0;
+            z-index: 3;
+            background: inherit;
+            padding-top: max(12px, env(safe-area-inset-top));
+        }
+
+        > .v-card-actions {
+            position: sticky;
+            bottom: 0;
+            z-index: 3;
+            flex-wrap: wrap;
+            justify-content: flex-end;
+            margin-top: auto;
+            padding-bottom: max(8px, env(safe-area-inset-bottom));
+            background: inherit;
+            border-top: thin solid rgb(var(--v-theme-outline-variant));
+        }
+
+        > .v-card-text {
+            flex: 0 0 auto;
+            padding-inline: 16px;
+        }
+    }
+}

@@ -29,6 +29,10 @@ export default createVuetify({
         variations: false
     },
     blueprint: md3,
+    display: {
+        // phones and tablets, the same as in the main frontend
+        mobileBreakpoint: "md"
+    },
     aliases: {
         FAB: VBtn,
         SmallFAB: VBtn,
