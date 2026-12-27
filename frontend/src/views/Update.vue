@@ -13,12 +13,12 @@
                                 <v-icon icon="mdi-check" size="x-large" />
                                 Success
                             </v-sheet>
-                            <p class="text-center text-h6 my-2">{{ strategyInstance.name }}</p>
+                            <p class="text-center text-h6 my-2 long-name">{{ strategyInstance.name }}</p>
                             <div class="d-flex flex-column ga-2">
                                 <DefaultButton
                                     v-for="(updateAction, idx) in strategy.updateActions"
                                     :key="idx"
-                                    class="w-100"
+                                    class="w-100 wrap-label"
                                     @click="chooseAction(updateAction)"
                                 >
                                     {{ updateAction.displayName }}
@@ -33,7 +33,7 @@
                                     <v-icon icon="mdi-arrow-left" />
                                     <v-tooltip bottom>Back</v-tooltip>
                                 </IconButton>
-                                <span class="text-h6 my-2">{{ chosenAction?.displayName }}</span>
+                                <span class="text-h6 my-2 long-name">{{ chosenAction?.displayName }}</span>
                             </div>
                             <v-form @submit.prevent="onUpdate">
                                 <div class="d-flex flex-column ga-2 mt-2">
@@ -158,5 +158,10 @@ onMounted(async () => {
 .update-container {
     max-width: 500px;
     margin-inline: auto;
+}
+
+.long-name {
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 </style>

@@ -87,4 +87,8 @@ onMounted(async () => {
     max-width: 500px;
     margin-inline: auto;
 }
+
+code {
+    overflow-wrap: anywhere;
+}
 </style>

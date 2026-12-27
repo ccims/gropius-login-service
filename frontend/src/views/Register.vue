@@ -10,6 +10,8 @@
                         name="username"
                         v-bind="usernameProps"
                         label="Username"
+                        autocapitalize="none"
+                        spellcheck="false"
                         class="mb-1"
                     />
 
@@ -21,7 +23,15 @@
                         class="mb-1"
                     />
 
-                    <v-text-field v-model="email" name="email" v-bind="emailProps" label="Email" class="mb-1" />
+                    <v-text-field
+                        v-model="email"
+                        name="email"
+                        v-bind="emailProps"
+                        label="Email"
+                        class="mb-1"
+                        inputmode="email"
+                        autocapitalize="none"
+                    />
 
                     <input type="hidden" name="csrf" :value="csrf" hidden />
                     <input type="hidden" name="flow" :value="flow" hidden />

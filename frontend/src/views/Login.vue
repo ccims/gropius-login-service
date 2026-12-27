@@ -12,7 +12,7 @@
                         {{ errorMessage }}
                     </v-sheet>
                     <template v-if="currentStrategies.credential.length > 0">
-                        <v-tabs v-model="credentialTab" align-tabs="center">
+                        <v-tabs v-model="credentialTab" align-tabs="center" show-arrows>
                             <v-tab
                                 v-for="(strategy, index) in currentStrategies.credential"
                                 :key="index"
@@ -71,13 +71,15 @@
                             class="passkey-username"
                             name="username"
                             autocomplete="username"
+                            autocapitalize="none"
+                            spellcheck="false"
                             label="Username"
                             hint="The name your passkey is saved under"
                         />
                         <DefaultButton
                             v-for="strategy in currentStrategies.passkey"
                             :key="strategy.id"
-                            class="w-100 mt-2"
+                            class="w-100 mt-2 wrap-label"
                             variant="outlined"
                             density="default"
                             :loading="passkeyPending"
@@ -92,7 +94,7 @@
                         <DefaultButton
                             v-for="strategy in currentStrategies.redirect"
                             :key="strategy.id"
-                            class="w-100 mt-2"
+                            class="w-100 mt-2 wrap-label"
                             variant="outlined"
                             density="default"
                             @click="redirect(strategy)"
