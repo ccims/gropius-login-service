@@ -22,6 +22,8 @@ import { LoginState, UserLoginData } from "../model/postgres/UserLoginData.entit
 import { StrategiesService } from "../model/services/strategies.service.js";
 import { UserLoginDataService } from "../model/services/user-login-data.service.js";
 import { OAuthSyncTokenService } from "../strategies/oauth-sync-token.service.js";
+import { DeviceAuthorization } from "../model/postgres/DeviceAuthorization.entity.js";
+import { pageProtection } from "../util/page-protection.js";
 import { ApiInternalModule } from "./api-internal.module.js";
 
 /**
@@ -124,6 +126,7 @@ beforeEach(async () => {
         })
         .compile();
     app = module.createNestApplication<NestExpressApplication>({ logger: false });
+    app.use("/auth", pageProtection);
     app.use(session({ name: "session", secret: "secret", path: "/auth", httpOnly: true, sameSite: "lax" }));
     await app.listen(0, "127.0.0.1");
     baseUrl = `http://127.0.0.1:${(app.getHttpServer().address() as AddressInfo).port}`;
@@ -715,5 +718,231 @@ describe("logout", () => {
         assert.ok(await second.silentLogin());
         await first.logout("everywhere");
         assert.equal(await second.silentLogin(), undefined);
+    });
+});
+
+describe("sign-in of VS Code with the browser", () => {
+    const redirect = `${ENV.GROPIUS_ENDPOINT}/auth/flow/vscode`;
+
+    function authorize(browser: Browser, changes: Record<string, string> = {}) {
+        const query = new URLSearchParams({
+            state: "vscode-state",
+            redirect_uri: redirect,
+            client_id: "gropius-vscode",
+            scope: "backend",
+            code_challenge: createHash("sha256").update(CODE_VERIFIER).digest("base64url"),
+            code_challenge_method: "S256",
+            response_type: "code",
+            ...changes,
+        });
+        return browser.request(`/auth/oauth/authorize?${query}`);
+    }
+
+    it("sends the code to the page of the login service, without a prompt", async () => {
+        const browser = new Browser();
+        assert.equal((await authorize(browser)).url.pathname, "/auth/flow/login");
+        const url = await browser.passwordLogin("alice");
+        assert.equal(url.origin + url.pathname, redirect);
+        assert.equal(url.searchParams.get("state"), "vscode-state");
+        const { status } = await browser.request("/auth/oauth/token", {
+            grant_type: "authorization_code",
+            client_id: "gropius-vscode",
+            redirect_uri: redirect,
+            code: url.searchParams.get("code"),
+            code_verifier: CODE_VERIFIER,
+        });
+        assert.equal(status, 201);
+    });
+
+    it("accepts no other address and no other scope", async () => {
+        for (const changes of [{ redirect_uri: "vscode://ccims.gropius-vsc/" }, { scope: "backend login" }]) {
+            const { status, url } = await authorize(new Browser(), changes as Record<string, string>);
+            assert.equal(status, 400);
+            assert.equal(url, undefined);
+        }
+    });
+
+    it("does not let other pages embed an answer", async () => {
+        for (const path of ["/auth/oauth/authorize", "/auth/api/internal/auth/csrf", "/auth/flow/device"]) {
+            const { headers } = await fetch(new URL(path, baseUrl));
+            assert.equal(headers.get("content-security-policy"), "frame-ancestors 'none'");
+            assert.equal(headers.get("x-frame-options"), "DENY");
+            assert.equal(headers.get("referrer-policy"), "same-origin");
+        }
+    });
+});
+
+describe("sign-in with a code (device flow)", () => {
+    const program = new Browser();
+    const all = { clientId: "gropius-vscode" };
+
+    async function start(body: Record<string, string> = {}) {
+        const request = { client_id: "gropius-vscode", scope: "backend", ...body };
+        return program.request("/auth/oauth/device_authorization", request);
+    }
+
+    /** Asks for the tokens, as if the program had waited long enough */
+    async function poll(deviceCode: string, clientId = "gropius-vscode") {
+        await dataSource.manager.update(DeviceAuthorization, all, { lastPolled: null });
+        return pollNow(deviceCode, clientId);
+    }
+
+    async function pollNow(deviceCode: string, clientId = "gropius-vscode") {
+        const { status, json } = await program.request("/auth/oauth/token", {
+            grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+            client_id: clientId,
+            device_code: deviceCode,
+        });
+        return status === 201 ? "tokens" : (json.error as string);
+    }
+
+    async function post(browser: Browser, path: "lookup" | "decision", body: object, csrf?: string) {
+        const token = csrf ?? (await browser.tokens()).csrf;
+        const response = await fetch(new URL(`/auth/api/internal/auth/device/${path}`, baseUrl), {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                Cookie: [...browser.cookies].map(([name, value]) => `${name}=${value}`).join("; "),
+                "x-csrf-token": token,
+            },
+            body: JSON.stringify(body),
+        });
+        return { status: response.status, json: (await response.json()) as any };
+    }
+
+    async function loggedIn(username: string) {
+        const browser = new Browser();
+        await browser.login(username);
+        return browser;
+    }
+
+    it("issues tokens once after the user approved", async () => {
+        const { status, json: started } = await start();
+        assert.equal(status, 200);
+        assert.match(started.user_code, /^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$/);
+        assert.equal(started.verification_uri, `${ENV.GROPIUS_ENDPOINT}/auth/flow/device`);
+        assert.equal(started.verification_uri_complete, `${started.verification_uri}?user_code=${started.user_code}`);
+        assert.equal(await poll(started.device_code), "authorization_pending");
+
+        const alice = await loggedIn("alice");
+        const typed = started.user_code.toLowerCase().replace("-", " ");
+        const { json: shown } = await post(alice, "lookup", { user_code: typed });
+        assert.deepEqual(shown, {
+            userCode: started.user_code,
+            clientName: "Gropius for VS Code",
+            username: "alice",
+        });
+        assert.equal(await poll(started.device_code), "authorization_pending", "looking it up approves nothing");
+        assert.equal((await post(alice, "decision", { user_code: typed, approved: true })).status, 200);
+
+        const { json: tokens } = await program.request("/auth/oauth/token", {
+            grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+            client_id: "gropius-vscode",
+            device_code: started.device_code,
+        });
+        // the poll before was just now
+        assert.equal(tokens.error, "slow_down");
+        await dataSource.manager.update(DeviceAuthorization, all, { lastPolled: null });
+        const results = await Promise.all([pollNow(started.device_code), pollNow(started.device_code)]);
+        assert.equal(results.filter((result) => result === "tokens").length, 1);
+        assert.equal(await poll(started.device_code), "invalid_grant");
+        assert.equal((await post(alice, "lookup", { user_code: typed })).status, 404);
+    });
+
+    it("issues refresh tokens like the other flows", async () => {
+        const { json: started } = await start();
+        await post(await loggedIn("alice"), "decision", { user_code: started.user_code, approved: true });
+        const { json: tokens } = await program.request("/auth/oauth/token", {
+            grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+            client_id: "gropius-vscode",
+            device_code: started.device_code,
+        });
+        const refresh = (token: string) =>
+            program.request("/auth/oauth/token", {
+                grant_type: "refresh_token",
+                client_id: "gropius-vscode",
+                refresh_token: token,
+            });
+        const { json: refreshed } = await refresh(tokens.refresh_token);
+        assert.ok(refreshed.access_token);
+        assert.equal((await refresh(tokens.refresh_token)).json.error, "invalid_grant");
+        assert.equal((await refresh(refreshed.refresh_token)).json.error, "invalid_grant");
+    });
+
+    it("tells the program that the user rejected", async () => {
+        const { json: started } = await start();
+        const alice = await loggedIn("alice");
+        assert.equal((await post(alice, "decision", { user_code: started.user_code, approved: false })).status, 200);
+        assert.equal(await poll(started.device_code), "access_denied");
+        const later = await post(alice, "decision", { user_code: started.user_code, approved: true });
+        assert.equal(later.status, 404, "the first decision counts");
+        assert.equal(await poll(started.device_code), "access_denied");
+    });
+
+    it("only takes an explicit approval of a logged in user from the own page", async () => {
+        const { json: started } = await start();
+        const code = { user_code: started.user_code };
+        assert.equal((await post(new Browser(), "decision", { ...code, approved: true })).status, 401);
+        assert.equal((await post(new Browser(), "lookup", code)).status, 401);
+        const alice = await loggedIn("alice");
+        assert.equal((await post(alice, "decision", { ...code, approved: true }, "wrong")).status, 500);
+        assert.equal(await poll(started.device_code), "authorization_pending");
+        await post(alice, "decision", code);
+        assert.equal(await poll(started.device_code), "access_denied");
+    });
+
+    it("keeps several attempts apart", async () => {
+        const [first, second] = [(await start()).json, (await start()).json];
+        await post(await loggedIn("alice"), "decision", { user_code: second.user_code, approved: true });
+        assert.equal(await poll(first.device_code), "authorization_pending");
+        assert.equal(await poll(second.device_code), "tokens");
+    });
+
+    it("lets a program that asks too often wait longer", async () => {
+        const { json: started } = await start();
+        assert.equal(await pollNow(started.device_code), "authorization_pending");
+        assert.equal(await pollNow(started.device_code), "slow_down");
+        const sixSecondsAgo = new Date(Date.now() - 6000);
+        await dataSource.manager.update(DeviceAuthorization, all, { lastPolled: sixSecondsAgo });
+        assert.equal(await pollNow(started.device_code), "slow_down");
+    });
+
+    it("forgets expired codes", async () => {
+        const { json: started } = await start();
+        const expire = (ago: number) =>
+            dataSource.manager.update(DeviceAuthorization, all, { expires: new Date(Date.now() - ago) });
+        await expire(1000);
+        assert.equal(await poll(started.device_code), "expired_token");
+        const alice = await loggedIn("alice");
+        assert.equal((await post(alice, "decision", { user_code: started.user_code, approved: true })).status, 404);
+        await expire(2 * 60 * 60 * 1000);
+        await start();
+        assert.equal(await dataSource.manager.count(DeviceAuthorization), 1);
+        assert.equal(await poll(started.device_code), "invalid_grant");
+    });
+
+    it("issues nothing after a logout everywhere", async () => {
+        const { json: started } = await start();
+        const alice = await loggedIn("alice");
+        await post(alice, "decision", { user_code: started.user_code, approved: true });
+        await alice.logout("everywhere");
+        assert.equal(await poll(started.device_code), "invalid_grant");
+    });
+
+    it("is refused to other clients, for other scopes and for codes of others", async () => {
+        assert.equal((await start({ client_id: "unknown" })).json.error, "invalid_client");
+        assert.equal((await start({ client_id: "gropius-auth-client" })).json.error, "unauthorized_client");
+        assert.equal((await start({ scope: "login" })).json.error, "invalid_scope");
+        assert.equal((await start({ scope: "" })).json.error, "invalid_scope");
+        const { json: started } = await start();
+        assert.equal(await poll(started.device_code, "gropius-auth-client"), "unauthorized_client");
+        assert.equal(await poll("unknown"), "invalid_grant");
+        assert.equal(await poll(""), "invalid_request");
+    });
+
+    it("stores no device code", async () => {
+        const { json: started } = await start();
+        const entries = await dataSource.manager.find(DeviceAuthorization);
+        assert.ok(!JSON.stringify(entries).includes(started.device_code));
     });
 });

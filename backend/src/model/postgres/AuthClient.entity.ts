@@ -101,6 +101,11 @@ export class AuthClient {
     isInternal: boolean = false;
 
     /**
+     * Whether the client may use the device authorization grant (RFC 8628)
+     */
+    allowsDeviceFlow: boolean = false;
+
+    /**
      * Calculated the sha256 hash of the input.
      *
      * Can be used as fingerprint for the secret hashes.

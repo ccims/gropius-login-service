@@ -25,6 +25,9 @@ export class RedirectOnOAuthErrorFilter extends RedirectOnErrorFilter {
         const url = new URL(request.redirect);
         url.searchParams.append("error", error.error_type);
         url.searchParams.append("error_description", description);
+        if (request.state) {
+            url.searchParams.append("state", request.state);
+        }
         return res.redirect(url.toString());
     }
 }

@@ -38,7 +38,18 @@ export class AuthClientService extends Repository<AuthClient> {
         loginAuthClient.isInternal = true;
         loginAuthClient.requiresSecret = false;
 
-        return [gropiusAuthClient, loginAuthClient];
+        const vscodeClient = new AuthClient();
+        vscodeClient.name = "Gropius for VS Code";
+        // the page returns the code to VS Code, see frontend/src/util/vscodeReturn.ts
+        vscodeClient.redirectUrls = [combineURL("auth/flow/vscode", process.env.GROPIUS_ENDPOINT).toString()];
+        vscodeClient.id = "gropius-vscode";
+        vscodeClient.isValid = true;
+        vscodeClient.validScopes = [TokenScope.BACKEND];
+        vscodeClient.isInternal = true;
+        vscodeClient.requiresSecret = false;
+        vscodeClient.allowsDeviceFlow = true;
+
+        return [gropiusAuthClient, loginAuthClient, vscodeClient];
     }
 
     async findAuthClient(id: string): Promise<AuthClient | undefined> {
