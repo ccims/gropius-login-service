@@ -11,6 +11,8 @@
         "jsx": "preserve",
         "sourceMap": false,
         "resolveJsonModule": true,
+        "allowImportingTsExtensions": true,
+        "noEmit": true,
         "esModuleInterop": true,
         "lib": ["esnext", "dom"],
         "experimentalDecorators": true,

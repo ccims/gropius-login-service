@@ -5,6 +5,7 @@ import { OpenApiTag } from "./util/openapi-tag.js";
 import { ConfigModule } from "@nestjs/config";
 import { Logger, type LogLevel } from "@nestjs/common";
 import { checkLoginDataEncryptionAtStartup } from "./util/login-data-encryption.js";
+import { pageProtection } from "./util/page-protection.js";
 import { logUnhandledRejections } from "./util/unhandled-rejection.js";
 // cookie-session is a CommonJS `export =` module; under ESM the default import is the callable itself.
 import session from "cookie-session";
@@ -73,6 +74,8 @@ async function bootstrap() {
     });
 
     app.set("trust proxy", config.get<string | number | boolean>("GROPIUS_LOGIN_TRUST_PROXY"));
+
+    app.use("/auth", pageProtection);
 
     app.use(
         session({

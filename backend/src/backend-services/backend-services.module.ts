@@ -22,6 +22,8 @@ import { RegisterCallbackService } from "./x-register-callback.service.js";
 import { FlowCSRFService } from "./x-flow-csrf.service.js";
 import { TokenExchangeRefreshTokenService } from "./x-token-exchange-refresh-token.service.js";
 import { FlowStateService } from "./x-flow-state.service.js";
+import { TokenExchangeDeviceCodeService } from "./x-token-exchange-device-code.service.js";
+import { TokenIssueService } from "./token-issue.service.js";
 import { LinkCallbackService } from "./x-link-callback.service.js";
 
 @Module({
@@ -69,6 +71,8 @@ import { LinkCallbackService } from "./x-link-callback.service.js";
         RegisterCallbackService,
         FlowCSRFService,
         TokenExchangeRefreshTokenService,
+        TokenExchangeDeviceCodeService,
+        TokenIssueService,
         FlowStateService,
         LinkCallbackService,
     ],
@@ -93,6 +97,8 @@ import { LinkCallbackService } from "./x-link-callback.service.js";
         RegisterCallbackService,
         FlowCSRFService,
         TokenExchangeRefreshTokenService,
+        TokenExchangeDeviceCodeService,
+        TokenIssueService,
         FlowStateService,
         LinkCallbackService,
     ],

@@ -16,6 +16,8 @@ import { UserLoginDataImsUserService } from "./services/user-login-data-ims-user
 import { UserLoginDataService } from "./services/user-login-data.service.js";
 import { ActiveLoginAccessService } from "./services/active-login-access.service.js";
 import { ActiveLoginAccess } from "./postgres/ActiveLoginAccess.entity.js";
+import { DeviceAuthorization } from "./postgres/DeviceAuthorization.entity.js";
+import { DeviceAuthorizationService } from "./services/device-authorization.service.js";
 
 const modelModuleExportedServices = [
     StrategiesService,
@@ -27,6 +29,7 @@ const modelModuleExportedServices = [
     AuthClientService,
     GraphqlService,
     ActiveLoginAccessService,
+    DeviceAuthorizationService,
 ];
 
 @Module({
@@ -39,6 +42,7 @@ const modelModuleExportedServices = [
             UserLoginDataImsUser,
             AuthClient,
             ActiveLoginAccess,
+            DeviceAuthorization,
         ]),
     ],
     providers: modelModuleExportedServices,
