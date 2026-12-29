@@ -5,6 +5,9 @@
         v-model="model"
         :type="isPasswordVisible || field.type != 'password' ? 'text' : 'password'"
         :append-inner-icon="field.type == 'password' ? (isPasswordVisible ? 'mdi-eye' : 'mdi-eye-off') : undefined"
+        autocapitalize="none"
+        autocorrect="off"
+        spellcheck="false"
         @click:appendInner="isPasswordVisible = !isPasswordVisible"
     ></v-text-field>
 </template>

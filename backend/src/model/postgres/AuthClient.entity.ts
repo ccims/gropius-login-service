@@ -101,6 +101,34 @@ export class AuthClient {
     isInternal: boolean = false;
 
     /**
+     * Whether the client stands for any program on the computer of a user (RFC 8252). Such a client
+     * - gets the answer on the loopback interface, where the program picks the port, see {@link allowsRedirect}
+     * - may use the device authorization grant (RFC 8628)
+     * - needs the consent of the user each time, as every program can claim to be this client
+     */
+    isNativeApp: boolean = false;
+
+    /**
+     * Whether the user may be sent to this address after the login. It has to be one of {@link redirectUrls},
+     * for native apps with any port added (RFC 8252 section 7.3).
+     *
+     * Compares the text and does not parse the given address, as parsers disagree about unusual ones.
+     */
+    allowsRedirect(url: unknown): url is string {
+        if (typeof url !== "string") {
+            return false;
+        }
+        if (!this.isNativeApp) {
+            return this.redirectUrls.includes(url);
+        }
+        return this.redirectUrls.some((allowed) => {
+            const { origin, pathname } = new URL(allowed);
+            const port = url.slice(origin.length + 1, -pathname.length);
+            return /^[1-9]\d{0,4}$/.test(port) && Number(port) <= 65535 && url === `${origin}:${port}${pathname}`;
+        });
+    }
+
+    /**
      * Calculated the sha256 hash of the input.
      *
      * Can be used as fingerprint for the secret hashes.

@@ -9,7 +9,8 @@ import { TokenExchangeAuthorizationCodeService } from "../backend-services/x-tok
 import { TokenExchangeClientCredentialsService } from "../backend-services/x-token-exchange-client-credentials.service.js";
 import { OauthTokenResponse } from "./types.js";
 import { TokenExchangeRefreshTokenService } from "../backend-services/x-token-exchange-refresh-token.service.js";
-import { AuthRateLimit } from "../util/AuthRateLimit.decorator.js";
+import { TokenExchangeDeviceCodeService } from "../backend-services/x-token-exchange-device-code.service.js";
+import { DEVICE_CODE_GRANT_TYPE, TokenRateLimit } from "../util/AuthRateLimit.decorator.js";
 
 @Controller()
 @ApiTags(OpenApiTag.OAUTH_API)
@@ -19,10 +20,11 @@ export class TokenController {
         private readonly authorizationCodeService: TokenExchangeAuthorizationCodeService,
         private readonly clientCredentialsService: TokenExchangeClientCredentialsService,
         private readonly refreshTokenService: TokenExchangeRefreshTokenService,
+        private readonly deviceCodeService: TokenExchangeDeviceCodeService,
     ) {}
 
     @Post("token")
-    @AuthRateLimit()
+    @TokenRateLimit()
     @ApiOperation({ summary: "Token OAuth Endpoint" })
     @ApiOkResponse({ type: OauthTokenResponse })
     async token(@Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<OauthTokenResponse> {
@@ -47,6 +49,8 @@ export class TokenController {
                 return this.refreshTokenService;
             case "client_credentials":
                 return this.clientCredentialsService;
+            case DEVICE_CODE_GRANT_TYPE:
+                return this.deviceCodeService;
         }
     }
 

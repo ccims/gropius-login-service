@@ -1,4 +1,11 @@
 import Joi from "joi";
+import { parseLoginDataEncryptionKey } from "./login-data-encryption.js";
+
+/**
+ * NODE_ENV values in which the service runs in development mode (`.env.dev`, see `app.module.ts`);
+ * every other value is production
+ */
+export const DEVELOPMENT_NODE_ENVS = ["development", "testing"];
 
 export const validationSchema = Joi.object({
     GROPIUS_INTERNAL_BACKEND_ENDPOINT: Joi.string().uri().default("http://localhost:8081/graphql"),
@@ -62,7 +69,26 @@ export const validationSchema = Joi.object({
 
     GROPIUS_ENDPOINT: Joi.string().uri().required(),
 
-    GROPIUS_LOGIN_SYNC_API_SECRET: Joi.string().min(16).required(),
+    GROPIUS_LOGIN_SYNC_API_SECRET: Joi.string()
+        .min(16)
+        .required()
+        // Placeholders of the example configs (e.g. `TODO_loginSecret`) are publicly known
+        .pattern(/^TODO/i, { invert: true, name: "placeholder (starting with TODO)" }),
+    // Key for the encryption of IMS tokens in the login data (see login-data-encryption.ts);
+    // required in production, optional (tokens stored in plaintext, startup warning) in development/testing
+    GROPIUS_LOGIN_DATA_ENCRYPTION_KEY: Joi.string()
+        .custom((value: string) => {
+            parseLoginDataEncryptionKey(value);
+            return value.trim();
+        }, "base64 encoded 32 byte key")
+        .when("NODE_ENV", {
+            is: Joi.valid(...DEVELOPMENT_NODE_ENVS).required(),
+            then: Joi.optional().allow(""),
+            otherwise: Joi.required(),
+        }),
+    GROPIUS_IMS_TOKEN_REFRESH_SKEW_MS: Joi.number()
+        .min(0)
+        .default(5 * 60 * 1000),
     GROPIUS_OAUTH_PUBLIC_KEY: Joi.string().required(),
     GROPIUS_OAUTH_PRIVATE_KEY: Joi.string().required(),
     GROPIUS_LOGIN_SPECIFIC_PUBLIC_KEY: Joi.string().required(),

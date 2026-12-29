@@ -2,7 +2,7 @@ import { Injectable, Logger } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { Context } from "../util/Context.js";
 import { LoginUserService } from "../model/services/login-user.service.js";
-import { ms2s, now } from "../util/utils.js";
+import { ms2s } from "../util/utils.js";
 import { ActiveLoginService } from "../model/services/active-login.service.js";
 import { AuthClientService } from "../model/services/auth-client.service.js";
 import { LoginState } from "../model/postgres/UserLoginData.entity.js";
@@ -34,8 +34,7 @@ export class ContextInitService {
                 if (!loginUser) throw new Error("Login user not found");
 
                 // Check if revoked
-                const revokedAt = loginUser.revokeTokensBefore;
-                if (revokedAt && now() > revokedAt.getTime()) throw new Error("Login user revoked tokens");
+                if (req.context.auth.isRevoked(loginUser)) throw new Error("Login user revoked tokens");
 
                 // Check active login
                 const activeLogin = await this.activeLoginService.findOneByOrFail({

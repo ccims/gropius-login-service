@@ -16,6 +16,7 @@ export interface AuthorizationCodeResult {
     scope: TokenScope[];
     codeChallenge: string;
     redirectUri?: string;
+    issuedAt: Date;
 }
 
 export interface RefreshTokenResult {
@@ -95,6 +96,8 @@ export class TokenService {
                 // Binds the code to the redirect uri it was delivered to (RFC 6749 section 4.1.3).
                 redirect_uri: redirectUri,
                 kind: "authorization_code",
+                // with fractions of a second, to tell it from a logout everywhere in the same second
+                iat: Date.now() / 1000,
             },
             {
                 subject: activeLoginId,
@@ -124,6 +127,7 @@ export class TokenService {
             scope: payload.scope,
             codeChallenge: payload.code_challenge,
             redirectUri: payload.redirect_uri,
+            issuedAt: new Date(Math.round(payload.iat * 1000)),
         };
     }
 

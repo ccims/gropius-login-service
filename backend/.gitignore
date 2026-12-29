@@ -2,6 +2,7 @@
 
 # compiled output
 /dist
+/dist-test
 /node_modules
 # the login frontend is built into here (see Dockerfile) when serving it from the backend
 /static

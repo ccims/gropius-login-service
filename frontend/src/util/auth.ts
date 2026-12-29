@@ -24,6 +24,13 @@ export interface PromptData {
     clientName: string;
 }
 
+/** What the user has to know before approving the sign-in of a program with a code */
+export interface DeviceRequest {
+    userCode: string;
+    clientName: string;
+    username: string;
+}
+
 function constructKey(key: string) {
     return `gropiusLoginFrontend__${key}`;
 }
@@ -132,6 +139,19 @@ export async function refreshToken() {
 
 export async function fetchPromptData() {
     return (await axios.get("/auth/api/internal/auth/prompt/data")).data as PromptData;
+}
+
+export async function lookUpDevice(userCode: string): Promise<DeviceRequest> {
+    return (await axios.post("/auth/api/internal/auth/device/lookup", { user_code: userCode }, await loadCSRFHeader()))
+        .data;
+}
+
+export async function decideDevice(userCode: string, approved: boolean) {
+    await axios.post(
+        "/auth/api/internal/auth/device/decision",
+        { user_code: userCode, approved },
+        await loadCSRFHeader()
+    );
 }
 
 export async function authorizeUser(scope: string[], state: object, from?: string) {

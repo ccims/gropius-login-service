@@ -81,6 +81,9 @@ export type ContextSession = {
     // user id
     user_id?: string;
 
+    // when the user was authenticated (in milliseconds, to tell it from a logout in the same second)
+    authenticated_at?: number;
+
     // active login id
     active_login_id?: string;
 
@@ -199,10 +202,20 @@ class Auth {
 
     setUser(user: LoginUser, activeLogin: ActiveLogin) {
         this.req.session.user_id = user.id;
+        this.req.session.authenticated_at = Date.now();
         this.req.session.active_login_id = activeLogin.id;
         this.req.session.expires_at = ms2s(activeLogin.expires.getTime());
         this.req.sessionOptions.expires = activeLogin.expires;
         return this;
+    }
+
+    /**
+     * Whether the user ended all sessions (logout everywhere) after this one was authenticated
+     */
+    isRevoked(user: LoginUser) {
+        // sessions created by earlier versions only have the time at which the session was started
+        const authenticatedAt = this.req.session.authenticated_at ?? this.req.session.issued_at * 1000;
+        return user.revokeTokensBefore.getTime() > authenticatedAt;
     }
 
     getActiveLoginId() {
@@ -250,6 +263,28 @@ class Flow {
             expires_at: eat,
             state: FlowState.START,
             flow_kind: kind,
+        };
+        return this;
+    }
+
+    /**
+     * Lets the user try again after a failed attempt to authenticate, e.g. with another account.
+     *
+     * The new id makes everything issued for the failed attempt unusable (the state given to an OAuth provider and
+     * the token of the page contain it). What the attempt left behind is dropped, the expiration stays.
+     */
+    restart() {
+        const flow = this.req.session.flow;
+        if (!flow) return this;
+
+        this.context.passkey.clear();
+        this.req.session.flow = {
+            flow_id: uuidv4(),
+            issued_at: flow.issued_at,
+            expires_at: flow.expires_at,
+            state: flow.flow_kind === FlowKind.LINK ? FlowState.START : FlowState.LOGIN,
+            flow_kind: flow.flow_kind,
+            oauth_request: flow.oauth_request,
         };
         return this;
     }

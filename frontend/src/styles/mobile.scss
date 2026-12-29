@@ -1,0 +1,37 @@
+/**
+ * src/styles/mobile.scss
+ *
+ * Rules for small screens that apply to all pages, imported once by main.ts.
+ */
+
+@use "@/styles/breakpoints";
+
+// buttons with names somebody else chose, like those of the login strategies, show the whole name
+.v-btn.wrap-label {
+    height: auto !important;
+    min-height: 40px;
+    padding-block: 8px;
+
+    .v-btn__content {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+}
+
+@media #{breakpoints.$mobile}, #{breakpoints.$phone} {
+    // touch targets of at least 44 px
+    .v-btn,
+    .v-btn.wrap-label {
+        min-height: 44px;
+
+        &.v-btn--icon {
+            min-width: 44px;
+        }
+    }
+
+    .v-field__append-inner > .v-icon {
+        padding: 12px;
+        margin-inline-end: -12px;
+        box-sizing: content-box;
+    }
+}

@@ -4,6 +4,7 @@ import { ModelModule } from "../model/model.module.js";
 import { TokenService } from "./token.service.js";
 import { BackendUserService } from "./backend-user.service.js";
 import { ImsUserFindingService } from "./ims-user-finding.service.js";
+import { LoginDataDeletionService } from "./login-data-deletion.service.js";
 import { EncryptionService } from "./encryption.service.js";
 import { CodeRedirectService } from "./x-code-redirect.service.js";
 import { ContextInitService } from "./x-context-init.service.js";
@@ -21,6 +22,8 @@ import { RegisterCallbackService } from "./x-register-callback.service.js";
 import { FlowCSRFService } from "./x-flow-csrf.service.js";
 import { TokenExchangeRefreshTokenService } from "./x-token-exchange-refresh-token.service.js";
 import { FlowStateService } from "./x-flow-state.service.js";
+import { TokenExchangeDeviceCodeService } from "./x-token-exchange-device-code.service.js";
+import { TokenIssueService } from "./token-issue.service.js";
 import { LinkCallbackService } from "./x-link-callback.service.js";
 
 @Module({
@@ -51,6 +54,7 @@ import { LinkCallbackService } from "./x-link-callback.service.js";
         TokenService,
         BackendUserService,
         ImsUserFindingService,
+        LoginDataDeletionService,
         EncryptionService,
         CodeRedirectService,
         ContextInitService,
@@ -67,6 +71,8 @@ import { LinkCallbackService } from "./x-link-callback.service.js";
         RegisterCallbackService,
         FlowCSRFService,
         TokenExchangeRefreshTokenService,
+        TokenExchangeDeviceCodeService,
+        TokenIssueService,
         FlowStateService,
         LinkCallbackService,
     ],
@@ -74,6 +80,7 @@ import { LinkCallbackService } from "./x-link-callback.service.js";
         TokenService,
         BackendUserService,
         ImsUserFindingService,
+        LoginDataDeletionService,
         EncryptionService,
         CodeRedirectService,
         ContextInitService,
@@ -90,6 +97,8 @@ import { LinkCallbackService } from "./x-link-callback.service.js";
         RegisterCallbackService,
         FlowCSRFService,
         TokenExchangeRefreshTokenService,
+        TokenExchangeDeviceCodeService,
+        TokenIssueService,
         FlowStateService,
         LinkCallbackService,
     ],

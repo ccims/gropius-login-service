@@ -3888,6 +3888,7 @@ export type GetImsUserDetailsQuery = {
                   name: string;
                   description: string;
                   templatedFields: Array<{ __typename: "JSONField"; name: string; value: any }>;
+                  template: { __typename: "IMSTemplate"; id: string; name: string };
               };
           }
         | { __typename: "IMSUserTemplate" }
@@ -4068,6 +4069,7 @@ export type ImsUserWithDetailFragment = {
         name: string;
         description: string;
         templatedFields: Array<{ __typename: "JSONField"; name: string; value: any }>;
+        template: { __typename: "IMSTemplate"; id: string; name: string };
     };
 };
 
@@ -4129,6 +4131,18 @@ export const ImsUserWithDetailFragmentDoc = {
                                             { kind: "Field", name: { kind: "Name", value: "__typename" } },
                                             { kind: "Field", name: { kind: "Name", value: "name" } },
                                             { kind: "Field", name: { kind: "Name", value: "value" } },
+                                        ],
+                                    },
+                                },
+                                {
+                                    kind: "Field",
+                                    name: { kind: "Name", value: "template" },
+                                    selectionSet: {
+                                        kind: "SelectionSet",
+                                        selections: [
+                                            { kind: "Field", name: { kind: "Name", value: "__typename" } },
+                                            { kind: "Field", name: { kind: "Name", value: "id" } },
+                                            { kind: "Field", name: { kind: "Name", value: "name" } },
                                         ],
                                     },
                                 },
@@ -4696,6 +4710,18 @@ export const GetImsUserDetailsDocument = {
                                             { kind: "Field", name: { kind: "Name", value: "__typename" } },
                                             { kind: "Field", name: { kind: "Name", value: "name" } },
                                             { kind: "Field", name: { kind: "Name", value: "value" } },
+                                        ],
+                                    },
+                                },
+                                {
+                                    kind: "Field",
+                                    name: { kind: "Name", value: "template" },
+                                    selectionSet: {
+                                        kind: "SelectionSet",
+                                        selections: [
+                                            { kind: "Field", name: { kind: "Name", value: "__typename" } },
+                                            { kind: "Field", name: { kind: "Name", value: "id" } },
+                                            { kind: "Field", name: { kind: "Name", value: "name" } },
                                         ],
                                     },
                                 },

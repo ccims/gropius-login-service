@@ -38,7 +38,18 @@ export class AuthClientService extends Repository<AuthClient> {
         loginAuthClient.isInternal = true;
         loginAuthClient.requiresSecret = false;
 
-        return [gropiusAuthClient, loginAuthClient];
+        const nativeClient = new AuthClient();
+        // completes "Sign in to …?". Any program can use this client, so the name must not suggest a certain one
+        nativeClient.name = "a program outside the browser";
+        nativeClient.redirectUrls = ["http://127.0.0.1/callback", "http://localhost/callback", "http://[::1]/callback"];
+        nativeClient.id = "gropius-native-client";
+        nativeClient.isValid = true;
+        nativeClient.validScopes = [TokenScope.BACKEND];
+        nativeClient.isInternal = true;
+        nativeClient.requiresSecret = false;
+        nativeClient.isNativeApp = true;
+
+        return [gropiusAuthClient, loginAuthClient, nativeClient];
     }
 
     async findAuthClient(id: string): Promise<AuthClient | undefined> {

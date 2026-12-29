@@ -36,6 +36,7 @@ defineProps({
 </script>
 <style lang="scss">
 @use "sass:meta";
+@use "@/styles/breakpoints";
 
 *[data-code-theme="dark"] {
     @include meta.load-css("highlight.js/styles/github-dark.css");
@@ -81,6 +82,30 @@ defineProps({
     position: absolute !important;
     right: 0;
     width: unset !important;
+}
+
+@media #{breakpoints.$mobile}, #{breakpoints.$phone} {
+    .md-editor .md-editor-preview {
+        // the editor breaks lines after any letter, which makes text on a narrow screen hard to read
+        word-break: normal;
+        overflow-wrap: anywhere;
+        padding-inline: 0;
+
+        h1,
+        h2,
+        h3,
+        h4,
+        h5,
+        h6 {
+            word-break: normal;
+        }
+
+        table {
+            display: block;
+            overflow-x: auto;
+            overflow-wrap: break-word;
+        }
+    }
 }
 
 .md-editor-preview {

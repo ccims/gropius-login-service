@@ -36,6 +36,12 @@ const routes: RouteRecordRaw[] = [
         component: () => import("../views/Update.vue")
     },
     {
+        path: "/device",
+        name: "device",
+        beforeEnter: requiresAuth,
+        component: () => import("../views/DeviceLogin.vue")
+    },
+    {
         path: "/debug",
         name: "debug",
         beforeEnter: requiresAuth,

@@ -30,4 +30,11 @@ export default tseslint.config(
             "@typescript-eslint/no-unused-vars": "off",
         },
     },
+    {
+        // node:test's describe/it return promises that the runner handles
+        files: ["src/**/*.spec.ts"],
+        rules: {
+            "@typescript-eslint/no-floating-promises": "off",
+        },
+    },
 );

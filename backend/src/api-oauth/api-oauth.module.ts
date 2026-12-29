@@ -1,6 +1,7 @@
 import { Module } from "@nestjs/common";
 import { ModelModule } from "../model/model.module.js";
 import { AuthorizeController as OAuthAuthorizeController } from "./authorize.controller.js";
+import { DeviceAuthorizationController } from "./device-authorization.controller.js";
 import { TokenController } from "./token.controller.js";
 import { BackendServicesModule } from "../backend-services/backend-services.module.js";
 import { StrategiesModule } from "../strategies/strategies.module.js";
@@ -10,7 +11,7 @@ import { TokenExchangeAuthorizationCodeService } from "../backend-services/x-tok
 @Module({
     imports: [ModelModule, BackendServicesModule, StrategiesModule],
     providers: [TokenExchangeAuthorizationCodeService, TokenExchangeClientCredentialsService],
-    controllers: [OAuthAuthorizeController, TokenController],
+    controllers: [OAuthAuthorizeController, TokenController, DeviceAuthorizationController],
     exports: [],
 })
 export class ApiOauthModule {}

@@ -15,7 +15,7 @@
                         :title="account.strategyInstance.name"
                         :subtitle="account.description"
                         lines="one"
-                        class="w-100 pr-1 pl-3"
+                        class="login-data w-100 pr-1 pl-3"
                     >
                         <template #append>
                             <IconButton :to="{ name: 'update', query: { id: account.id } }">
@@ -60,9 +60,21 @@ const accounts = asyncComputed(async () => {
     ).data;
 });
 </script>
-<style scoped>
+<style scoped lang="scss">
+@use "@/styles/breakpoints";
+
 .account-container {
     max-width: 500px;
     margin-inline: auto;
+}
+
+// there is no tooltip with the whole name, so it has to be readable in the list
+@media #{breakpoints.$mobile}, #{breakpoints.$phone} {
+    .login-data :deep(.v-list-item-title),
+    .login-data :deep(.v-list-item-subtitle) {
+        display: block;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
 }
 </style>

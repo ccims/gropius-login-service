@@ -15,6 +15,7 @@
         "start:debug": "cross-env NODE_ENV=development nest start --debug --watch",
         "start:prod": "node dist/main",
         "lint": "eslint \"src/**/*.ts\" --fix",
+        "test": "rm -rf dist-test && tsc -p tsconfig.test.json && node --enable-source-maps --test \"dist-test/**/*.spec.js\"",
         "generate-model": "graphql-codegen",
         "generate-migration": "npm run build && npx typeorm migration:generate -d ./dist/migrationDataSource.config.js ./src/database-migrations/migration",
         "init-database": "npm run build && npx typeorm migration:run -d ./dist/migrationDataSource.config.js"

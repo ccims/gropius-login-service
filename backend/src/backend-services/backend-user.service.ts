@@ -3,11 +3,14 @@ import { graphql } from "../model/graphql/generated/index.js";
 import { GraphqlService } from "../model/graphql/graphql.service.js";
 import { ActiveLogin } from "../model/postgres/ActiveLogin.entity.js";
 import { LoginUser } from "../model/postgres/LoginUser.entity.js";
-import { LoginState, UserLoginData } from "../model/postgres/UserLoginData.entity.js";
+import { UserLoginData } from "../model/postgres/UserLoginData.entity.js";
 import { UserLoginDataImsUser } from "../model/postgres/UserLoginDataImsUser.entity.js";
 import { ActiveLoginService } from "../model/services/active-login.service.js";
 import { LoginUserService } from "../model/services/login-user.service.js";
 import { UserLoginDataService } from "../model/services/user-login-data.service.js";
+import { AuthException } from "../errors/AuthException.js";
+import { parse } from "graphql";
+import type { TypedDocumentNode } from "@graphql-typed-document-node/core";
 
 export interface CreateUserInput {
     username: string;
@@ -63,6 +66,56 @@ const setImsUserLinkMutation = graphql(`
         }
     }
 `);
+
+/**
+ * The GropiusUser an IMSUser is linked to. Typed by hand, as it is not part of the generated client.
+ */
+const getImsUserLinkQuery: TypedDocumentNode<
+    { node: { __typename: string; gropiusUser?: { id: string } | null } | null },
+    { imsUserId: string }
+> = parse(`
+    query getImsUserLink($imsUserId: ID!) {
+        node(id: $imsUserId) {
+            __typename
+            ... on IMSUser {
+                id
+                gropiusUser {
+                    __typename
+                    id
+                }
+            }
+        }
+    }
+`);
+
+/**
+ * Removes the link of an IMSUser to its GropiusUser. Typed by hand, as it is not part of the generated client.
+ */
+const removeImsUserLinkMutation: TypedDocumentNode<
+    { updateIMSUser: { imsUser: { id: string } } },
+    { imsUserId: string }
+> = parse(`
+    mutation removeImsUserLink($imsUserId: ID!) {
+        updateIMSUser(input: { id: $imsUserId, gropiusUser: null }) {
+            __typename
+            imsUser {
+                __typename
+                id
+            }
+        }
+    }
+`);
+
+/**
+ * Shown to a user who links an account that belongs to somebody else. Does not say to whom.
+ */
+export const LINKED_TO_OTHER_USER_MESSAGE =
+    "This account is already linked to another Gropius user. Remove it there before linking it here.";
+
+/**
+ * Shown to a user who registers with an account that was linked or registered in the meantime.
+ */
+export const ALREADY_REGISTERED_MESSAGE = "This account is already linked to a Gropius user. Log in instead.";
 
 @Injectable()
 export class BackendUserService {
@@ -131,11 +184,24 @@ export class BackendUserService {
         return ids;
     }
 
-    async createNewUser(input: CreateUserInput, isAdmin: boolean): Promise<LoginUser> {
+    /**
+     * Creates a user in the login service and in the backend
+     *
+     * @param input The data of the user
+     * @param isAdmin Whether the user is an admin
+     * @param loginData The login data the user registers with. The user becomes its owner before anything is created
+     *     in the backend, so that of several simultaneous registrations only one creates a user
+     * @returns The created user
+     */
+    async createNewUser(input: CreateUserInput, isAdmin: boolean, loginData?: UserLoginData): Promise<LoginUser> {
         let loginUser = new LoginUser();
         loginUser.username = input.username;
         loginUser.revokeTokensBefore = new Date();
         loginUser = await this.loginUserService.save(loginUser);
+        if (loginData && !(await this.userLoginDataService.claimForUser(loginData.id, loginUser.id))) {
+            await this.loginUserService.remove(loginUser);
+            throw new HttpException(ALREADY_REGISTERED_MESSAGE, HttpStatus.BAD_REQUEST);
+        }
         try {
             const backendUser = await this.graphqlService.request(createNewUserMutation, {
                 input: {
@@ -152,6 +218,12 @@ export class BackendUserService {
             loginUser = await this.loginUserService.save(loginUser);
         } catch (err: any) {
             this.logger.error("Error during user creation in backend. Rolling back created user");
+            if (loginData) {
+                await this.userLoginDataService.update(
+                    { id: loginData.id, user: { id: loginUser.id } },
+                    { user: null },
+                );
+            }
             await this.loginUserService.remove(loginUser);
             throw err;
         }
@@ -199,6 +271,24 @@ export class BackendUserService {
         });
     }
 
+    /**
+     * @param imsUserId The neo4j id of an IMSUser
+     * @returns The neo4j id of the GropiusUser it is linked to, null if there is none or the IMSUser does not exist
+     */
+    async getGropiusUserIdOfImsUser(imsUserId: string): Promise<string | null> {
+        const { node } = await this.graphqlService.request(getImsUserLinkQuery, { imsUserId });
+        return node?.gropiusUser?.id ?? null;
+    }
+
+    /**
+     * Removes the link of an IMSUser to its GropiusUser
+     *
+     * @param imsUserId The neo4j id of the IMSUser
+     */
+    async unlinkImsUser(imsUserId: string): Promise<void> {
+        await this.graphqlService.request(removeImsUserLinkMutation, { imsUserId });
+    }
+
     async linkAllImsUsersToGropiusUser(loginUser: LoginUser, loginData: UserLoginData) {
         if (!loginUser.neo4jId) {
             throw new Error("User without neo4jId: " + loginUser.id);
@@ -227,18 +317,19 @@ export class BackendUserService {
 
     /**
      * Helper function performing tha actual linking of login data with user.
+     *
+     * @throws {AuthException} If the login data belongs to another user
      */
     public async linkAccountToUser(
         userToLinkTo: LoginUser,
         loginData: UserLoginData,
     ): Promise<{ loggedInUser: LoginUser; loginData: UserLoginData }> {
-        if (loginData.state == LoginState.WAITING_FOR_REGISTER) {
-            loginData.state = LoginState.VALID;
+        if (!(await this.userLoginDataService.claimForUser(loginData.id, userToLinkTo.id))) {
+            throw new AuthException(LINKED_TO_OTHER_USER_MESSAGE, (await loginData.strategyInstance).id);
         }
+        await this.userLoginDataService.completeRegistration(loginData.id);
 
-        loginData.user = Promise.resolve(userToLinkTo);
-        loginData = await this.userLoginDataService.save(loginData);
-
+        loginData = await this.userLoginDataService.findOneByOrFail({ id: loginData.id });
         userToLinkTo = await this.userService.findOneBy({
             id: userToLinkTo.id,
         });

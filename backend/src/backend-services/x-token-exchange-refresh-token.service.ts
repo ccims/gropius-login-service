@@ -9,6 +9,8 @@ import { OauthTokenResponse } from "../api-oauth/types.js";
 import { ActiveLoginAccessService } from "../model/services/active-login-access.service.js";
 import { ms2s } from "../util/utils.js";
 
+export const SESSION_ENDED_MESSAGE = "The session has ended. Log in again";
+
 @Injectable()
 export class TokenExchangeRefreshTokenService {
     private readonly logger = new Logger(TokenExchangeRefreshTokenService.name);
@@ -37,8 +39,11 @@ export class TokenExchangeRefreshTokenService {
         /**
          * ActiveLoginAccess
          */
-        const activeLoginAccess = await this.activeLoginAccessService.findOneByOrFail({ id: data.activeLoginAccessId });
-        activeLoginAccess.assert();
+        const activeLoginAccess = await this.activeLoginAccessService.findOneBy({ id: data.activeLoginAccessId });
+        if (!activeLoginAccess?.isValid) {
+            // deleted together with its login (e.g. the account was removed), or revoked
+            throw new OAuthHttpException("invalid_grant", SESSION_ENDED_MESSAGE);
+        }
 
         /**
          * Rotate the refresh token
@@ -53,8 +58,7 @@ export class TokenExchangeRefreshTokenService {
             (await this.activeLoginAccessService.rotateRefreshToken(activeLoginAccess.id, presentedCounter));
         if (!rotated) {
             this.logger.warn("Refresh token counter does not match", data.activeLoginAccessId);
-            activeLoginAccess.isValid = false;
-            await this.activeLoginAccessService.save(activeLoginAccess);
+            await this.activeLoginAccessService.update({ id: activeLoginAccess.id }, { isValid: false });
             throw new OAuthHttpException("invalid_grant", "Refresh token has been used already");
         }
         activeLoginAccess.refreshTokenCounter = presentedCounter + 1;
@@ -72,7 +76,9 @@ export class TokenExchangeRefreshTokenService {
          * Active Login
          */
         const activeLogin = activeLoginAccess.activeLogin;
-        activeLogin.assert();
+        if (!activeLogin?.isValid || activeLogin.isExpired) {
+            throw new OAuthHttpException("invalid_grant", SESSION_ENDED_MESSAGE);
+        }
         await this.activeLoginService.extendExpiration(activeLogin);
 
         /**

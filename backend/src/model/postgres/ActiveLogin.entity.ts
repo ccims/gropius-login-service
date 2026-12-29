@@ -1,5 +1,6 @@
 import { ApiHideProperty } from "@nestjs/swagger";
-import { Column, Entity, JoinColumn, ManyToOne, PrimaryGeneratedColumn } from "typeorm";
+import { loginDataEncryptionTransformer, reportUnreadableSecrets } from "../../util/login-data-encryption.js";
+import { AfterLoad, Column, Entity, JoinColumn, ManyToOne, PrimaryGeneratedColumn } from "typeorm";
 import { StrategyInstance } from "./StrategyInstance.entity.js";
 import { UserLoginData } from "./UserLoginData.entity.js";
 
@@ -69,7 +70,7 @@ export class ActiveLogin {
     /**
      * Data which needs to be stored on a per-login basis (e.g. issued tokens from auth provider)
      */
-    @Column("jsonb")
+    @Column("jsonb", { transformer: loginDataEncryptionTransformer })
     @ApiHideProperty()
     data: object = {};
 
@@ -105,9 +106,9 @@ export class ActiveLogin {
         this.expires = goal > max ? new Date(max) : new Date(goal);
     }
 
-    assert() {
-        if (!this.isValid) throw new Error(`Active login set invalid`);
-        if (this.isExpired) throw new Error(`Active login is expired`);
+    @AfterLoad()
+    reportUnreadableSecrets() {
+        reportUnreadableSecrets("active login", this.id, this.data);
     }
 
     toJSON() {
