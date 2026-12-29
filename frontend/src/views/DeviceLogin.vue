@@ -21,7 +21,7 @@
                 <template v-else-if="request">
                     <p class="text-h6 text-center my-4">Sign in to {{ request.clientName }}?</p>
                     <p>
-                        <b>{{ request.clientName }}</b> gets access to your account <b>{{ request.username }}</b
+                        This gives <b>{{ request.clientName }}</b> access to your account <b>{{ request.username }}</b
                         >. It has to show this code:
                     </p>
                     <p class="user-code text-h4 text-center my-4">{{ request.userCode }}</p>

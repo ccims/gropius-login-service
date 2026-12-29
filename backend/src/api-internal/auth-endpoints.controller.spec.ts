@@ -16,6 +16,7 @@ import { DataSource, getMetadataArgsStorage } from "typeorm";
 import { ApiOauthModule } from "../api-oauth/api-oauth.module.js";
 import { GraphqlService } from "../model/graphql/graphql.service.js";
 import { ActiveLogin } from "../model/postgres/ActiveLogin.entity.js";
+import { AuthClient } from "../model/postgres/AuthClient.entity.js";
 import { LoginUser } from "../model/postgres/LoginUser.entity.js";
 import { StrategyInstance } from "../model/postgres/StrategyInstance.entity.js";
 import { LoginState, UserLoginData } from "../model/postgres/UserLoginData.entity.js";
@@ -721,14 +722,18 @@ describe("logout", () => {
     });
 });
 
-describe("sign-in of VS Code with the browser", () => {
-    const redirect = `${ENV.GROPIUS_ENDPOINT}/auth/flow/vscode`;
+describe("sign-in of a program on the computer", () => {
+    const redirect = "http://127.0.0.1:49152/callback";
+    let browser: Browser;
+    beforeEach(() => {
+        browser = new Browser();
+    });
 
-    function authorize(browser: Browser, changes: Record<string, string> = {}) {
+    function authorize(changes: Record<string, string> = {}) {
         const query = new URLSearchParams({
-            state: "vscode-state",
+            state: "program-state",
             redirect_uri: redirect,
-            client_id: "gropius-vscode",
+            client_id: "gropius-native-client",
             scope: "backend",
             code_challenge: createHash("sha256").update(CODE_VERIFIER).digest("base64url"),
             code_challenge_method: "S256",
@@ -738,28 +743,191 @@ describe("sign-in of VS Code with the browser", () => {
         return browser.request(`/auth/oauth/authorize?${query}`);
     }
 
-    it("sends the code to the page of the login service, without a prompt", async () => {
-        const browser = new Browser();
-        assert.equal((await authorize(browser)).url.pathname, "/auth/flow/login");
-        const url = await browser.passwordLogin("alice");
-        assert.equal(url.origin + url.pathname, redirect);
-        assert.equal(url.searchParams.get("state"), "vscode-state");
-        const { status } = await browser.request("/auth/oauth/token", {
+    async function answerPrompt(consent: boolean): Promise<URL> {
+        const body = { ...(await browser.tokens()), consent: `${consent}` };
+        return (await browser.request("/auth/api/internal/auth/prompt/callback", body)).url;
+    }
+
+    function redeem(code: string, redirectUri: string) {
+        return browser.request("/auth/oauth/token", {
             grant_type: "authorization_code",
-            client_id: "gropius-vscode",
-            redirect_uri: redirect,
-            code: url.searchParams.get("code"),
+            client_id: "gropius-native-client",
+            redirect_uri: redirectUri,
+            code,
             code_verifier: CODE_VERIFIER,
         });
-        assert.equal(status, 201);
+    }
+
+    for (const address of [
+        redirect,
+        "http://localhost:1/callback",
+        "http://localhost:80/callback",
+        "http://[::1]:65535/callback",
+    ]) {
+        it(`sends the code to ${address} after the user agreed`, async () => {
+            assert.equal((await authorize({ redirect_uri: address })).url.pathname, "/auth/flow/login");
+            assert.equal((await browser.passwordLogin("alice")).pathname, "/auth/flow/prompt");
+            const { json: shown } = await browser.request("/auth/api/internal/auth/prompt/data");
+            assert.equal(shown.clientName, "a program outside the browser");
+            assert.equal(shown.username, "alice");
+            assert.equal(shown.redirect, address);
+            assert.deepEqual(shown.scope, ["backend"]);
+
+            const url = await answerPrompt(true);
+            assert.equal(url.origin + url.pathname, new URL(address).origin + "/callback");
+            assert.equal(url.searchParams.get("state"), "program-state");
+            const { status, json } = await redeem(url.searchParams.get("code"), address);
+            assert.equal(status, 201);
+            assert.ok(json.access_token);
+        });
+    }
+
+    for (const address of [
+        "",
+        "http://127.0.0.1/callback",
+        "http://127.0.0.1:/callback",
+        "http://127.0.0.1:0/callback",
+        "http://127.0.0.1:080/callback",
+        "http://127.0.0.1:65536/callback",
+        "http://127.0.0.1:123456/callback",
+        "http://127.0.0.1:-1/callback",
+        "http://127.0.0.1:1e3/callback",
+        "http://127.0.0.1:١/callback",
+        "https://127.0.0.1:3000/callback",
+        "HTTP://127.0.0.1:3000/callback",
+        "http://LOCALHOST:3000/callback",
+        "http://127.0.0.1:3000",
+        "http://127.0.0.1:3000/",
+        "http://127.0.0.1:3000/callback/",
+        "http://127.0.0.1:3000/Callback",
+        "http://127.0.0.1:3000//callback",
+        "http://127.0.0.1:3000/a/callback",
+        "http://127.0.0.1:3000/a/../callback",
+        "http://127.0.0.1:3000/%63allback",
+        "http://127.0.0.1:3000/callback?a=b",
+        "http://127.0.0.1:3000/callback?",
+        "http://127.0.0.1:3000/callback#a",
+        "http://127.0.0.1:3000/callback#",
+        "http://127.0.0.1:3000/callback\n",
+        " http://127.0.0.1:3000/callback",
+        "http://127.0.0.1:30\t00/callback",
+        "http://user@127.0.0.1:3000/callback",
+        "http://user:1@localhost:3000/callback",
+        "http://localhost@evil.org/callback",
+        "http://localhost:1@evil.org/callback",
+        "http://localhost:1@evil.org:3000/callback",
+        "http://localhost:3000@evil.org:3000/callback",
+        "http://127.0.0.1:3000\\@evil.org/callback",
+        "http://evil.org\\@127.0.0.1:3000/callback",
+        "http://evil.org#@127.0.0.1:3000/callback",
+        "http://evil.org/http://127.0.0.1:3000/callback",
+        "http:\\\\127.0.0.1:3000\\callback",
+        "http://127.0.0.1.evil.org:3000/callback",
+        "http://localhost.evil.org:3000/callback",
+        "http://localhost.:3000/callback",
+        "http://localhost%2eevil.org:3000/callback",
+        "http://%6cocalhost:3000/callback",
+        "http://0.0.0.0:3000/callback",
+        "http://127.0.0.2:3000/callback",
+        "http://127.1:3000/callback",
+        "http://2130706433:3000/callback",
+        "http://::1:3000/callback",
+        "http://[::]:3000/callback",
+        "http://[0:0:0:0:0:0:0:1]:3000/callback",
+        "http://[::ffff:127.0.0.1]:3000/callback",
+        "http://evil.org:3000/callback",
+        "//127.0.0.1:3000/callback",
+        "javascript:alert(1)//:3000/callback",
+        "custom://127.0.0.1:3000/callback",
+        `${CLIENT_REDIRECT}`,
+    ]) {
+        it(`does not redirect to ${JSON.stringify(address)}`, async () => {
+            const { status, url, json } = await authorize({ redirect_uri: address });
+            assert.equal(status, 400);
+            assert.equal(url, undefined);
+            assert.match(json.error_description, /Redirect URL not allowed/);
+        });
+    }
+
+    it("does not accept several addresses", async () => {
+        const query = new URLSearchParams({
+            client_id: "gropius-native-client",
+            scope: "backend",
+            code_challenge: "c".repeat(43),
+            code_challenge_method: "S256",
+            response_type: "code",
+        });
+        for (const more of [`redirect_uri[]=${redirect}`, `redirect_uri=${redirect}&redirect_uri=${redirect}`]) {
+            assert.equal((await browser.request(`/auth/oauth/authorize?${query}&${more}`)).status, 400);
+        }
     });
 
-    it("accepts no other address and no other scope", async () => {
-        for (const changes of [{ redirect_uri: "vscode://ccims.gropius-vsc/" }, { scope: "backend login" }]) {
-            const { status, url } = await authorize(new Browser(), changes as Record<string, string>);
+    it("needs PKCE with S256, and gets no other scope", async () => {
+        for (const changes of [
+            { code_challenge: "" },
+            { code_challenge_method: "plain" },
+            { code_challenge_method: "" },
+            { scope: "backend login" },
+            { scope: "login" },
+        ] as Record<string, string>[]) {
+            const { status, url } = await authorize(changes);
             assert.equal(status, 400);
             assert.equal(url, undefined);
         }
+    });
+
+    it("asks a logged in user each time, and does not collect the consents in the session", async () => {
+        await browser.login("alice");
+        for (let attempt = 0; attempt < 2; attempt++) {
+            assert.equal((await authorize()).url.pathname, "/auth/flow/prompt");
+            assert.ok((await answerPrompt(true)).searchParams.get("code"));
+        }
+        browser.editSession((session) => assert.deepEqual(session.consents, []));
+        assert.ok(await browser.silentLogin(), "the Gropius frontend still needs no consent");
+    });
+
+    it("tells the program that the user rejected", async () => {
+        await browser.login("alice");
+        await authorize();
+        const url = await answerPrompt(false);
+        assert.equal(url.origin + url.pathname, redirect);
+        assert.equal(url.searchParams.get("error"), "access_denied");
+        assert.equal(url.searchParams.get("state"), "program-state");
+        assert.equal(url.searchParams.get("code"), null);
+        assert.equal((await authorize()).url.pathname, "/auth/flow/prompt");
+    });
+
+    it("binds the code to the exact address, including the port", async () => {
+        await browser.login("alice");
+        for (const other of ["http://127.0.0.1:49153/callback", "http://localhost:49152/callback"]) {
+            await authorize();
+            const code = (await answerPrompt(true)).searchParams.get("code");
+            const { status, json } = await redeem(code, other);
+            assert.equal(status, 400);
+            assert.equal(json.error, "invalid_grant");
+        }
+    });
+
+    it("leaves the addresses of the other clients exact", async () => {
+        const client = await dataSource.manager.save(
+            Object.assign(new AuthClient(), {
+                name: "Database client",
+                redirectUrls: ["http://127.0.0.1/callback"],
+                clientSecrets: [],
+                isValid: true,
+                requiresSecret: false,
+                validScopes: ["backend"],
+            }),
+        );
+        for (const client_id of [client.id, "gropius-auth-client", "login-auth-client"]) {
+            assert.equal((await authorize({ client_id })).status, 400);
+        }
+        const allowed = await authorize({ client_id: client.id, redirect_uri: "http://127.0.0.1/callback" });
+        assert.equal(allowed.url.pathname, "/auth/flow/login");
+        await browser.passwordLogin("alice");
+        assert.ok((await answerPrompt(true)).searchParams.get("code"));
+        const again = await authorize({ client_id: client.id, redirect_uri: "http://127.0.0.1/callback" });
+        assert.ok(again.url.searchParams.get("code"), "its consent is remembered");
     });
 
     it("does not let other pages embed an answer", async () => {
@@ -774,20 +942,20 @@ describe("sign-in of VS Code with the browser", () => {
 
 describe("sign-in with a code (device flow)", () => {
     const program = new Browser();
-    const all = { clientId: "gropius-vscode" };
+    const all = { clientId: "gropius-native-client" };
 
     async function start(body: Record<string, string> = {}) {
-        const request = { client_id: "gropius-vscode", scope: "backend", ...body };
+        const request = { client_id: "gropius-native-client", scope: "backend", ...body };
         return program.request("/auth/oauth/device_authorization", request);
     }
 
     /** Asks for the tokens, as if the program had waited long enough */
-    async function poll(deviceCode: string, clientId = "gropius-vscode") {
+    async function poll(deviceCode: string, clientId = "gropius-native-client") {
         await dataSource.manager.update(DeviceAuthorization, all, { lastPolled: null });
         return pollNow(deviceCode, clientId);
     }
 
-    async function pollNow(deviceCode: string, clientId = "gropius-vscode") {
+    async function pollNow(deviceCode: string, clientId = "gropius-native-client") {
         const { status, json } = await program.request("/auth/oauth/token", {
             grant_type: "urn:ietf:params:oauth:grant-type:device_code",
             client_id: clientId,
@@ -829,7 +997,7 @@ describe("sign-in with a code (device flow)", () => {
         const { json: shown } = await post(alice, "lookup", { user_code: typed });
         assert.deepEqual(shown, {
             userCode: started.user_code,
-            clientName: "Gropius for VS Code",
+            clientName: "a program outside the browser",
             username: "alice",
         });
         assert.equal(await poll(started.device_code), "authorization_pending", "looking it up approves nothing");
@@ -837,7 +1005,7 @@ describe("sign-in with a code (device flow)", () => {
 
         const { json: tokens } = await program.request("/auth/oauth/token", {
             grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-            client_id: "gropius-vscode",
+            client_id: "gropius-native-client",
             device_code: started.device_code,
         });
         // the poll before was just now
@@ -854,13 +1022,13 @@ describe("sign-in with a code (device flow)", () => {
         await post(await loggedIn("alice"), "decision", { user_code: started.user_code, approved: true });
         const { json: tokens } = await program.request("/auth/oauth/token", {
             grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-            client_id: "gropius-vscode",
+            client_id: "gropius-native-client",
             device_code: started.device_code,
         });
         const refresh = (token: string) =>
             program.request("/auth/oauth/token", {
                 grant_type: "refresh_token",
-                client_id: "gropius-vscode",
+                client_id: "gropius-native-client",
                 refresh_token: token,
             });
         const { json: refreshed } = await refresh(tokens.refresh_token);

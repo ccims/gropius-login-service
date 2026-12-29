@@ -5,8 +5,9 @@
                 <v-card-title class="text-center mb-4">Permission Prompt</v-card-title>
 
                 <v-card-text v-if="data">
-                    <code>{{ data.clientName }}</code> wants to access your account <code>{{ data.username }}</code
-                    >. This includes also your linked accounts.
+                    Do you want to give <code>{{ data.clientName }}</code> access to your account
+                    <code>{{ data.username }}</code
+                    >? This includes also your linked accounts.
 
                     <template v-if="data.scope.length">
                         <br />

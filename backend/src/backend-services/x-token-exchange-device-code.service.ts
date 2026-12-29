@@ -26,7 +26,7 @@ export class TokenExchangeDeviceCodeService {
      * Exchange device code for access token, once the user approved (RFC 8628 section 3.4)
      */
     async use(req: Request, res: Response, client: AuthClient): Promise<OauthTokenResponse> {
-        if (!client.allowsDeviceFlow) {
+        if (!client.isNativeApp) {
             throw new OAuthHttpException("unauthorized_client", "The client may not use device codes");
         }
         const deviceCode = req.body.device_code;

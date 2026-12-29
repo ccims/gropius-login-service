@@ -35,7 +35,7 @@ export class DeviceAuthorizationController {
         if (!client?.isValid) {
             throw new OAuthHttpException("invalid_client", "Client unknown or unauthorized");
         }
-        if (!client.allowsDeviceFlow) {
+        if (!client.isNativeApp) {
             throw new OAuthHttpException("unauthorized_client", "The client may not use device codes");
         }
 

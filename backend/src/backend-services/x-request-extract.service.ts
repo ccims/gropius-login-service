@@ -47,7 +47,7 @@ export class RequestExtractService {
             throw new OAuthHttpException("unsupported_response_type", "response_type must be set to 'code'");
         }
 
-        if (!request.redirect || !client.redirectUrls.includes(request.redirect)) {
+        if (!client.allowsRedirect(request.redirect)) {
             throw new OAuthHttpException("invalid_request", "Redirect URL not allowed");
         }
 

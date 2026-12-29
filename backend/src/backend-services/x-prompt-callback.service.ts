@@ -2,6 +2,7 @@ import { Injectable, Logger } from "@nestjs/common";
 import type { Request, Response } from "express";
 import Joi from "joi";
 import { OAuthHttpException } from "../errors/OAuthHttpException.js";
+import { AuthClientService } from "../model/services/auth-client.service.js";
 
 const schema = Joi.object({
     flow: Joi.string(),
@@ -18,6 +19,8 @@ type Data = {
 export class PromptCallbackService {
     private readonly logger = new Logger(this.constructor.name);
 
+    constructor(private readonly authClientService: AuthClientService) {}
+
     /**
      * Handle prompt consent
      */
@@ -28,7 +31,8 @@ export class PromptCallbackService {
         // Consent required
         if (!data.consent) throw new OAuthHttpException("access_denied", "The user did not grant permission.");
 
-        // Update flow and ensure state
-        req.context.flow.setGranted();
+        // Remember the consent, except for native apps: they have to ask each time
+        const client = await this.authClientService.findAuthClient(req.context.flow.getRequest().clientId);
+        if (!client?.isNativeApp) req.context.flow.setGranted();
     }
 }
